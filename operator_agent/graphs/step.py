@@ -100,8 +100,12 @@ def _finish_action(e, state, action: dict) -> dict:
     a["to"] = e.person_for(state.get("thread", ""), subject)
     a["trigger_type"] = state["event"].get("type")
     if a.get("kind") in ("send_message", "book_call") or (a.get("kind") == "handoff_to_owner" and a.get("body")):
-        if not a.get("template_id"):
-            a["template_id"] = "reply-v1"
+        if a.get("template_id") not in e.reg.owner.approved_templates:
+            # the template follows from the trigger; a model's made-up template id would only cause a needless wait
+            ttype = state["event"].get("type")
+            want = {"prospect.new": "intro-v1", "followup.due": "followup-v1"}.get(ttype) or \
+                ("update-v1" if state.get("thread", "").startswith("pilot:") else "reply-v1")
+            a["template_id"] = want if want in e.reg.templates else (a.get("template_id") or "reply-v1")
         person = memory.pipeline_get(e.store, a["to"]) if a.get("to") else {}
         a["model_body"] = a.get("body", "")
         a["body"] = render(e.reg, a, person)
@@ -140,6 +144,15 @@ def n_policy_check(state: StepState, runtime: Runtime[Deps]):
                                      over_budget=(state.get("model_meta") or {}).get("over_budget", False),
                                      company=person.get("company_id"), company_size=person.get("company_size"),
                                      now=memory.vnow(runtime.store))
+    if tier == "never" and rule == "R4" and state["event"].get("type") == "mail.reply":
+        # a reply is never dropped: a claim we can't back goes to the owner with its reason
+        _tr(e, state, "policy_check", tier=tier, rule=rule, detail=detail, kind=action.get("kind"))
+        action = blank(kind="handoff_to_owner", to=action.get("to"), reason_code="partial_evidence",
+                       intent=action.get("intent"), note=f"claim without evidence: {detail.get('claims')}")
+        tier, rule, detail = decide_tier(action, e.reg.agents[state["agent_id"]], e.reg, runtime.store,
+                                         now=memory.vnow(runtime.store))
+        _tr(e, state, "policy_check", tier=tier, rule=rule, detail=detail, kind=action.get("kind"))
+        return {"proposed": action, "tier": tier, "rule_id": rule, "detail": detail, "on_no": None}
     on_no = None
     if tier == "wait" and action.get("kind") == "send_message" and action.get("discount_pct"):
         on_no = {**action, "discount_pct": 0.0, "include_price": True}
