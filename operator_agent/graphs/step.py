@@ -79,7 +79,8 @@ def n_build_context(state: StepState, runtime: Runtime[Deps]):
     agent_id = state.get("agent_id") or e.reg.agent_for(ev.get("type", "")) or "conversation"
     agent = e.reg.agents[agent_id]
     extra = e.context_extra(agent, ev, state.get("subject", ""))
-    pack = build_context(agent, e.reg, runtime.store, ev, state.get("subject", ""), extra)
+    person = e.person_for(state.get("thread", ""), state.get("subject", ""))
+    pack = build_context(agent, e.reg, runtime.store, ev, person, extra)
     if "digest_draft" in extra:
         pack["digest_draft"] = extra["digest_draft"]
     _tr(e, {**state, "agent_id": agent_id}, "build_context", trigger=ev.get("type"), context_size=pack.get("_size_tokens"),
@@ -93,10 +94,8 @@ def _finish_action(e, state, action: dict) -> dict:
     """Code fills what a model must not decide: recipient, trigger, rendered text with registry prices."""
     a = dict(action)
     subject = state.get("subject", "")
-    if state.get("thread", "").startswith("prospect:"):
-        a["to"] = subject                     # a prospect thread can only write to its own person
-    elif not a.get("to"):
-        a["to"] = (state.get("context_pack") or {}).get("prospect", {}).get("person_id") or ""
+    # a thread can only write to its own person: the recipient is set by code, never by the model
+    a["to"] = e.person_for(state.get("thread", ""), subject)
     a["trigger_type"] = state["event"].get("type")
     if a.get("kind") in ("send_message", "book_call") or (a.get("kind") == "handoff_to_owner" and a.get("body")):
         if not a.get("template_id"):

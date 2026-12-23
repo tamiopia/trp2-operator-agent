@@ -129,7 +129,7 @@ def decide_tier(action: dict, agent: AgentRecord, reg: Registry, store, *, appro
         st = memory.work_state(store, to)
         gap = int(reg.owner.contact.get("followup_after_days", 3))
         wrote_since = st.get("last_inbound") and st.get("last_outbound") and st["last_inbound"] > st["last_outbound"]
-        if st.get("last_outbound") and not wrote_since and action.get("trigger_type") != "mail.reply":
+        if st.get("last_outbound") and not wrote_since and action.get("trigger_type") in ("prospect.new", "followup.due"):
             if _dt(now) - _dt(st["last_outbound"]) < timedelta(days=gap) - timedelta(minutes=1):
                 return "never", "R3", {"why": f"last message to this person was under {gap} days ago"}
 
