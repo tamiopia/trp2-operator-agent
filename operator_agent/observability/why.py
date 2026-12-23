@@ -7,8 +7,9 @@ from .trace import Tracer
 
 
 def why(tracer: Tracer, person: str) -> str:
-    rows = [r for r in tracer.read() if str(r.get("thread", "")).endswith(f":{person}") or r.get("person") == person
-            or (r.get("action") or {}).get("to") == person]
+    allrows = tracer.read()
+    threads = {r.get("thread") for r in allrows if (r.get("action") or {}).get("to") == person or str(r.get("thread", "")).endswith(f":{person}")}
+    rows = [r for r in allrows if r.get("thread") in threads or r.get("person") == person]
     out = []
     for r in rows:
         node = r.get("node")
