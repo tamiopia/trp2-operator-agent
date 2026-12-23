@@ -90,14 +90,17 @@ def main() -> int:
     for a in sorted(fd.engine.reg.agents.values(), key=lambda a: a.id):
         log(f"  {a.id:13s} -> {' -> '.join(fd.engine.pi.chain(a.model.primary, a.model.fallback))}")
     stop = threading.Event()
-    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    def _term(*_):
+        stop.set()
+        raise SystemExit(0)  # everything is on disk (durability="sync"), so stopping here is safe
+    signal.signal(signal.SIGTERM, _term)
     relay = McpClient(url, key, client_name="trp2-operator-agent")
     w = threading.Thread(target=worker_loop, args=(fd, stop), daemon=True)
     w.start()
     log(f"polling {url}")
     try:
         poll_loop(fd, relay, stop)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, SystemExit):
         pass
     stop.set()
     return 0

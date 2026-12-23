@@ -54,10 +54,12 @@ class Deps:
     engine: Any
 
 
-def crash_point(point: str) -> None:
-    """Fault injection for the test bed: CRASH=<point> kills the process there, once per data dir."""
-    want = os.environ.get("CRASH")
-    if want != point:
+def crash_point(point: str, trigger: str | None = None) -> None:
+    """Fault injection for the test bed: CRASH=<point> or CRASH=<point>@<event type> kills the
+    process there, once per data dir (so the restarted process runs on)."""
+    want = os.environ.get("CRASH") or ""
+    wpoint, _, wtrig = want.partition("@")
+    if wpoint != point or (wtrig and wtrig != trigger):
         return
     from ..config import data_dir
     flag = data_dir() / f"crashed-{point}"
@@ -129,7 +131,7 @@ def n_propose(state: StepState, runtime: Runtime[Deps]):
 
 
 def n_policy_check(state: StepState, runtime: Runtime[Deps]):
-    crash_point("after_draft")
+    crash_point("after_draft", (state.get("event") or {}).get("type"))
     e = runtime.context.engine
     action = state.get("proposed") or blank()
     person = memory.pipeline_get(runtime.store, action.get("to") or "") if action.get("to") else {}

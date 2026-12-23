@@ -130,7 +130,9 @@ def world_from_env_or_session(session: dict | None) -> World:
     """The session's world block wins (start_session hands it over); env is the fallback."""
     w = (session or {}).get("world") or {}
     url = w.get("mcp_url") or os.environ.get("SIMHOURS_TOOLS_MCP_URL")
-    token = w.get("token") or os.environ.get("SIMHOURS_WORLD_TOKEN") or os.environ.get("SIMHOURS_RELAY_KEY")
+    token = w.get("token") if w.get("token") not in (None, "", "<in env>") else None
+    # after a restart the session's token is gone from memory: the relay key also opens the world door
+    token = token or os.environ.get("SIMHOURS_WORLD_TOKEN") or os.environ.get("SIMHOURS_RELAY_KEY")
     if not url:
         raise RuntimeError("no world URL: start_session gave none and SIMHOURS_TOOLS_MCP_URL is not set")
     return McpWorld(url, token)
