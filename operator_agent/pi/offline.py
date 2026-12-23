@@ -120,12 +120,15 @@ def propose(pack: dict) -> dict:
         ev_id, ev_claim = _claim(product)
         if ttype == "followup.due":
             n = int(((pack.get("commitments") or {}).get("work_state") or {}).get("followups_sent", 0)) + 1
-            ev_id2, ev_claim2 = _claim(product, ("ev-exactly-once", "ev-safety", "ev-release-flow"))
-            body = (f"A short follow-up on my note about {product['product_id'].replace('-', ' ')}. "
-                    f"One thing teams ask first: {ev_claim2[0].lower() + ev_claim2[1:]}.")
+            ev = product.get("evidence") or []
+            order = [e for e in ev if e["id"] != ev_id] or ev
+            e2 = order[(n - 1) % len(order)] if order else {"id": "", "claim": ""}
+            lead_in = ["A short follow-up on my note.", "One last note from me, then I will leave it there."][min(n, 2) - 1]
+            body = f"{lead_in} Something teams ask about first: {e2['claim'][0].lower() + e2['claim'][1:]}."
+            ask = ["Would a 20-minute call next week be useful?", "If the timing is wrong, just tell me when would suit you."][min(n, 2) - 1]
             return blank(kind="send_message", to=pid, product_id=product["product_id"], template_id="followup-v1",
-                         body=body, ask="Would a 20-minute call next week be useful?", claims=[ev_id2],
-                         intent=f"follow-up {n}", note="due follow-up")
+                         body=body, ask=ask, claims=[e2["id"]] if e2.get("id") else [],
+                         intent=f"follow-up {n}", note="due follow-up; adds one new point")
         role = (pack.get("prospect") or {}).get("role") or "your team"
         body = (f"I build {first_line}. "
                 f"In our graded test run: {ev_claim[0].lower() + ev_claim[1:]}. "

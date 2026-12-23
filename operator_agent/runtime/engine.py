@@ -81,7 +81,7 @@ class Engine:
         # the world token is kept in memory and in env only; the stored copy has it removed
         safe = json.loads(json.dumps(s))
         if "world" in safe and "token" in safe["world"]:
-            os.environ.setdefault("SIMHOURS_WORLD_TOKEN", str(safe["world"]["token"]))
+            os.environ["SIMHOURS_WORLD_TOKEN"] = str(safe["world"]["token"])
             safe["world"]["token"] = "<in env>"
         self.control.set("session", json.dumps(safe))
 
@@ -169,7 +169,7 @@ class Engine:
 
             def do(k):
                 m = self.world.mail_send(to, subject_line, a["body"], k, meta)
-                crash_point("after_send")  # mail left, outbox not yet marked done
+                crash_point("after_send", state["event"].get("type"))  # mail left, outbox not yet marked done
                 return m
             msg = self.run_once(f"{base}:send", "send_message", {"to": to, "body": a["body"], "meta": meta}, do, self.world.mail_find)
             memory.remember(s, ("work", to), {"kind": "sent", "message_id": msg.get("message_id"), "claims": a.get("claims"),
