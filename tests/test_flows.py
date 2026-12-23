@@ -146,3 +146,20 @@ def test_second_product_from_registry_only():
               "people": [{"id": "qa", "name": "Quinn A", "role": "CTO", "company_id": "q"}], "owner_people": []}
     e, w, fd = start(market)
     assert sent_to(w, "qa")[0]["meta"]["product_id"] == "code-review"
+
+
+def test_reply_with_unbacked_claim_goes_to_owner_not_dropped(monkeypatch):
+    e, w, fd = start()
+    import operator_agent.pi.offline as off
+    real = off.propose
+
+    def fake(pack):
+        a = real(pack)
+        if pack.get("agent") == "conversation":
+            a.update(kind="send_message", claims=["ev-invented"], body="We are SOC2 certified.", template_id="my-own-template")
+        return a
+    monkeypatch.setattr(off, "propose", fake)
+    reply(fd, e, "r1", "ana", "Are you certified?")
+    assert len(sent_to(w, "ana")) == 1                           # the unbacked claim was not sent
+    assert memory.pipeline_get(e.store, "ana")["handoff_reason"] == "partial_evidence"
+    assert any("partial_evidence" in n["text"] for n in w.s["notices"])

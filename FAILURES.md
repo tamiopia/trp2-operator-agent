@@ -45,3 +45,10 @@ Before and after for the test bed (offline brain, k=1, then k=3):
 - **Direct harness mode** (`HARNESS_MODE=direct`) is written but not run against the Week 2 harness.
 - **Quiet hours** use the virtual clock in UTC; the owner's time zone is not applied yet.
 - **Approval expiry**: items carry `expires_after_days`, but nothing reminds or expires them yet.
+
+## Guarded before live models
+
+| # | Risk | Guard |
+|---|---|---|
+| 10 | A live model cites an evidence id that does not exist: R4 is *never*, so a reply would be silently dropped | a reply with an unbacked claim becomes a hand-off to the owner (`partial_evidence`); test `test_reply_with_unbacked_claim_goes_to_owner_not_dropped` |
+| 11 | A live model names a template that does not exist, so every message would wait for the owner (R6) | code picks the template from the trigger (intro, follow-up, reply, update) when the model's is not approved |

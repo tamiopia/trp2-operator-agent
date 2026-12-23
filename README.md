@@ -19,7 +19,7 @@ crashes and restarts.
   `claude/project-thread-aqg5fg`): 15 cases, a grader on the market-week rubric rows, pass^k, and a
   swimlane run viewer.
 
-**Where it stands (Dec 23, 2026):** 26 unit and flow tests pass; all 15 test-bed cases pass 3 of 3
+**Where it stands (Dec 23, 2026):** 27 unit and flow tests pass; all 15 test-bed cases pass 3 of 3
 runs with the offline brain. Live models have **not** been run yet (no keys where this was built).
 See [RESULTS.md](RESULTS.md) and [CLAIMS.md](CLAIMS.md).
 
@@ -73,7 +73,7 @@ Leave both keys empty to run everything on the offline brain (free, repeatable).
 ### 4. Check the agent
 
 ```bash
-python -m pytest -q                  # 26 tests: policy, outbox, flows, Pi, crash/restart, sessions
+python -m pytest -q                  # 27 tests: policy, outbox, flows, Pi, crash/restart, sessions
 python -m operator_agent lint        # the registries: schemas, rules, evidence, prices only in products
 python -m operator_agent pi-check    # one tiny live call per provider whose key is set
 ```

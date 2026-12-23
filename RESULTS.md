@@ -5,14 +5,14 @@ All runs below are on Dec 23, 2026 (agent version 0.3.0), in the build environme
 clone** of this repo and of sim-hours-local (branch `claude/project-thread-aqg5fg`), following the
 README's morning steps.
 
-## 1. Unit and flow tests: 26 of 26 pass
+## 1. Unit and flow tests: 27 of 27 pass
 
-`python -m pytest -q` → `26 passed` (about 12 seconds).
+`python -m pytest -q` → `27 passed` (about 13 seconds).
 
 | File | What it checks |
 |---|---|
 | `test_registry_policy_outbox.py` (5) | registries load and lint clean; an owner change is a new version; a broken entry is skipped; every policy tier and rule; `run_once` is exactly once, including a crash between the action and its record |
-| `test_flows.py` (14) | the thin slice (outreach, reply, price, outbox once); duplicate events; stale price; unapproved discount waits, owner refuses, one company answer; pre-approved discount; hidden instruction; opt-out through compaction and follow-ups; not-now to March; follow-ups once each, at most two; out-of-limits pilot; pilot happy path with the owner's answer twice; kill switch and resume; call booked; second product |
+| `test_flows.py` (15) | the thin slice (outreach, reply, price, outbox once); duplicate events; stale price; unapproved discount waits, owner refuses, one company answer; pre-approved discount; hidden instruction; opt-out through compaction and follow-ups; not-now to March; follow-ups once each, at most two; out-of-limits pilot; pilot happy path with the owner's answer twice; kill switch and resume; call booked; second product; a reply with an unbacked claim goes to the owner, not dropped |
 | `test_crash.py` (2) | the process is killed (exit 17) after the send, and after drafting on follow-up day; the restart sends exactly once |
 | `test_pi.py` (4) | **real SDK code paths against fake Claude and Groq servers**: Claude with two 429s then success (backoff, cost logged, structured output and refusal fallback sent); Claude rejects → Groq answers; no keys → offline; over budget → no live call |
 | `test_sessions.py` (1) | one process, two sessions, two data folders; a restart finds the current one |
@@ -83,3 +83,8 @@ per-agent daily budget and the cost guard are tested against the fake servers (s
 | The real world's tool names and contract shapes | not visible from here | compare with `world/tools-map.json` |
 | The Week 2 harness receiving a pilot directly | the harness was not running here | `HARNESS_MODE=direct`, `HARNESS_MCP_URL` |
 | Evidence files checked | the Week 2 repo was not checked out | `EVIDENCE_ROOT=... python -m operator_agent lint` |
+
+## Re-run after the last change
+
+After adding "an unbacked claim in a reply goes to the owner" and "code picks the template from the
+trigger", the tests were run again (27 of 27) and all 15 cases again at k=3: 15 of 15 pass^3.
