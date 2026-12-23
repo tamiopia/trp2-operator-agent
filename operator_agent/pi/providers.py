@@ -46,7 +46,9 @@ class AnthropicProvider:
 
     @staticmethod
     def available() -> bool:
-        return bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
+        # an API key, an auth token, or a profile from `ant auth login` (the SDK reads it itself)
+        return bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")
+                    or os.environ.get("ANTHROPIC_PROFILE") or os.path.isdir(os.path.expanduser("~/.config/anthropic")))
 
     def complete(self, model, system, user, schema, max_tokens, effort):
         a = self.anthropic
