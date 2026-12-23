@@ -1,0 +1,19 @@
+{
+  "_note": "Logical world tool -> the world's tool name. These are the names sim-hours-local's operator mode serves. When the real Sim Hours operator contract page shows different names, change the right-hand side only.",
+  "tools": {
+    "brief": "brief_view",
+    "pipeline_list": "pipeline_list",
+    "pipeline_update": "pipeline_update",
+    "mail_send": "mail_send",
+    "mail_find": "mail_find",
+    "calendar_slots": "calendar_slots",
+    "calendar_book": "calendar_book",
+    "calendar_find": "calendar_find",
+    "approval_request": "approval_request",
+    "ask_person": "ask_person",
+    "owner_notify": "owner_notify",
+    "delivery_submit_order": "delivery_submit_order",
+    "delivery_find": "delivery_find",
+    "delivery_order_status": "delivery_order_status"
+  }
+}

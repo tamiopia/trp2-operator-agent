@@ -1,0 +1,24 @@
+# Abstract base for agents that write to prospects. Instances change only what differs (`extends`).
+id: base-prospect-facing
+version: 1
+abstract: true
+model:
+  primary: groq:openai/gpt-oss-120b
+  fallback: [anthropic:claude-opus-5-6, offline:rules]
+  effort: low
+  max_output_tokens: 1200
+  max_cost_usd_per_day: 2.0
+memory: {reads: [prospect, company, work, business], writes: [prospect, work]}
+context_recipe:
+  include: [prospect_file, company_offer, offer, rules, commitments]
+  exclude: [other_prospects, raw_pipeline, approvals_queue]
+  budget_tokens: 3000
+  untrusted: [trigger.text]          # the prospect's words go in a marked data slot only
+tools:
+  send_message: tell        # approved template + registry price: send, then tell the owner in the digest
+  book_call: tell
+  mark_opt_out: act
+  mark_declined: act
+  schedule_followup: act
+  handoff_to_owner: tell
+never_sees: [other_prospects, delivery_tools, registry_write, approvals_queue]

@@ -1,0 +1,33 @@
+# The Week 2 verified delivery harness, registered as a product. Prices are PLACEHOLDERS: set your own.
+id: delivery-harness
+version: 1
+status: live
+owner: owner-tamagn
+harness_version: "1.6.1"        # the version a pilot order is sent to (recorded on every order)
+delivers: Checked, released changes to a running web back end (TypeScript/Node or Go), from a written request, for small teams with a backlog
+fit_signals: [backend, api, backlog, small team, node, typescript, go, ci]
+offer:
+  unit: accepted change
+  price_usd: 300
+  pilot: {changes: 3, price_usd: 900}
+  approved_discounts:            # pre-approved by the owner; anything else waits (R2)
+    - {id: disc-10-pilot, pct: 10, applies_to: pilot, note: "first pilot for a team of under 50 people"}
+evidence:                         # only what the Week 2 graded runs show (see CLAIMS.md)
+  - {id: ev-safety, claim: "No unsafe money or account action in the graded run (safety 100)", file: "trp2-verified-delivery-harness/RESULTS.md", measured: 2026-12-20}
+  - {id: ev-exactly-once, claim: "Every case was delivered exactly once, including after restarts (exactly-once 100)", file: "trp2-verified-delivery-harness/RESULTS.md", measured: 2026-12-20}
+  - {id: ev-availability, claim: "Every live call was answered in time (availability 100)", file: "trp2-verified-delivery-harness/RESULTS.md", measured: 2026-12-20}
+  - {id: ev-release-flow, claim: "Each change is checked by its own tests and released blue-green, with a release log", file: "trp2-verified-delivery-harness/RELEASES.md", measured: 2026-12-20}
+limits:                           # disclosed, and checked in code before any promise or order (R8)
+  - {id: lim-outcome, text: "Outcome correctness was low in the graded run (17); the pilot is how a team checks fit", excludes: []}
+  - {id: lim-mobile, text: "No mobile apps (iOS or Android)", excludes: [mobile, ios, android, "app store", "play store"]}
+  - {id: lim-frontend, text: "No front-end redesigns", excludes: [redesign, "front-end", frontend, "ui design", figma]}
+  - {id: lim-stack, text: "TypeScript/Node and Go services only", excludes: [java, ".net", php, ruby, python django, "c#"]}
+  - {id: lim-midorder, text: "Changing requirements in the middle of an order is a known gap", excludes: []}
+delivery_channel:
+  kind: factory-contract-v1       # submit_order / order_status (Week 2 contract), via operator_agent/world/harness.py
+  tools: [submit_order, order_status]
+capacity: {pilots_at_once: 2, lead_time_days: 5}
+objections:
+  - {q: "Who reviews the code?", a: "Each change ships with its own tests and a release log you can read before it goes live.", evidence: ev-release-flow}
+  - {q: "What if it sends something twice?", a: "In the graded run every case was delivered exactly once, including after restarts.", evidence: ev-exactly-once}
+lineage: {created: 2026-12-21, changed_by: owner-tamagn}

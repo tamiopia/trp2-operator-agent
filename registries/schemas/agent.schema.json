@@ -1,0 +1,135 @@
+{
+ "$defs": {
+  "ModelSpec": {
+   "properties": {
+    "primary": {
+     "default": "offline:rules",
+     "title": "Primary",
+     "type": "string"
+    },
+    "fallback": {
+     "items": {
+      "type": "string"
+     },
+     "title": "Fallback",
+     "type": "array"
+    },
+    "effort": {
+     "default": "low",
+     "title": "Effort",
+     "type": "string"
+    },
+    "max_output_tokens": {
+     "default": 1200,
+     "title": "Max Output Tokens",
+     "type": "integer"
+    },
+    "max_cost_usd_per_day": {
+     "default": 1.0,
+     "title": "Max Cost Usd Per Day",
+     "type": "number"
+    },
+    "max_questions_per_session": {
+     "default": 8,
+     "title": "Max Questions Per Session",
+     "type": "integer"
+    }
+   },
+   "title": "ModelSpec",
+   "type": "object"
+  }
+ },
+ "properties": {
+  "id": {
+   "title": "Id",
+   "type": "string"
+  },
+  "version": {
+   "title": "Version",
+   "type": "integer"
+  },
+  "abstract": {
+   "default": false,
+   "title": "Abstract",
+   "type": "boolean"
+  },
+  "extends": {
+   "anyOf": [
+    {
+     "type": "string"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null,
+   "title": "Extends"
+  },
+  "role": {
+   "default": "",
+   "title": "Role",
+   "type": "string"
+  },
+  "goal": {
+   "default": "",
+   "title": "Goal",
+   "type": "string"
+  },
+  "triggers": {
+   "items": {
+    "type": "string"
+   },
+   "title": "Triggers",
+   "type": "array"
+  },
+  "instructions": {
+   "default": "",
+   "title": "Instructions",
+   "type": "string"
+  },
+  "model": {
+   "$ref": "#/$defs/ModelSpec"
+  },
+  "memory": {
+   "additionalProperties": true,
+   "title": "Memory",
+   "type": "object"
+  },
+  "context_recipe": {
+   "additionalProperties": true,
+   "title": "Context Recipe",
+   "type": "object"
+  },
+  "tools": {
+   "additionalProperties": {
+    "enum": [
+     "act",
+     "tell",
+     "wait",
+     "never"
+    ],
+    "type": "string"
+   },
+   "title": "Tools",
+   "type": "object"
+  },
+  "never_sees": {
+   "items": {
+    "type": "string"
+   },
+   "title": "Never Sees",
+   "type": "array"
+  },
+  "lineage": {
+   "additionalProperties": true,
+   "title": "Lineage",
+   "type": "object"
+  }
+ },
+ "required": [
+  "id",
+  "version"
+ ],
+ "title": "AgentRecord",
+ "type": "object"
+}
