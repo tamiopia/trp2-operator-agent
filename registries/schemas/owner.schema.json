@@ -1,0 +1,146 @@
+{
+ "$defs": {
+  "Rule": {
+   "properties": {
+    "id": {
+     "title": "Id",
+     "type": "string"
+    },
+    "scope": {
+     "title": "Scope",
+     "type": "string"
+    },
+    "text": {
+     "title": "Text",
+     "type": "string"
+    },
+    "owner": {
+     "default": "",
+     "title": "Owner",
+     "type": "string"
+    },
+    "since": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Since"
+    },
+    "check": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Check"
+    },
+    "source": {
+     "default": "owner.yaml",
+     "title": "Source",
+     "type": "string"
+    },
+    "status": {
+     "default": "active",
+     "enum": [
+      "active",
+      "pending_confirmation",
+      "retired"
+     ],
+     "title": "Status",
+     "type": "string"
+    },
+    "params": {
+     "additionalProperties": true,
+     "title": "Params",
+     "type": "object"
+    }
+   },
+   "required": [
+    "id",
+    "scope",
+    "text"
+   ],
+   "title": "Rule",
+   "type": "object"
+  }
+ },
+ "properties": {
+  "id": {
+   "title": "Id",
+   "type": "string"
+  },
+  "version": {
+   "title": "Version",
+   "type": "integer"
+  },
+  "name": {
+   "title": "Name",
+   "type": "string"
+  },
+  "goal": {
+   "additionalProperties": true,
+   "title": "Goal",
+   "type": "object"
+  },
+  "approves": {
+   "items": {
+    "type": "string"
+   },
+   "title": "Approves",
+   "type": "array"
+  },
+  "approved_templates": {
+   "items": {
+    "type": "string"
+   },
+   "title": "Approved Templates",
+   "type": "array"
+  },
+  "voice": {
+   "default": "",
+   "title": "Voice",
+   "type": "string"
+  },
+  "contact": {
+   "additionalProperties": true,
+   "title": "Contact",
+   "type": "object"
+  },
+  "away_standin": {
+   "default": "none",
+   "title": "Away Standin",
+   "type": "string"
+  },
+  "cost": {
+   "additionalProperties": true,
+   "title": "Cost",
+   "type": "object"
+  },
+  "rules": {
+   "items": {
+    "$ref": "#/$defs/Rule"
+   },
+   "title": "Rules",
+   "type": "array"
+  }
+ },
+ "required": [
+  "id",
+  "version",
+  "name",
+  "goal",
+  "approves",
+  "rules"
+ ],
+ "title": "Owner",
+ "type": "object"
+}

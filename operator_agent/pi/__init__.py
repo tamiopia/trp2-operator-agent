@@ -1,0 +1,14 @@
+"""Pi: the one runtime every agent's model call goes through.
+
+Modelled on pi-ai's unified provider API (one `complete()` for every provider, model ids written as
+`provider:model`, cost tracked per call), written in Python because the agent is Python.
+
+- providers: anthropic (Claude, official SDK, API key from the Console), groq (official SDK),
+  offline (a deterministic rule brain: free, repeatable, used for tests and when no key is set)
+- each agent record names a primary model and a fallback chain (static routing, decision 2)
+- retries with exponential backoff and jitter on 429s, timeouts and 5xx (decision 3)
+- every call is logged with the agent name, provider, model, tokens and cost (model_calls table)
+- a cost guard: an agent over its daily budget gets no live call; its action waits for the owner
+"""
+from .runtime import Pi, PiResult  # noqa: F401
+from .schema import ACTION_KINDS, ActionOut, action_json_schema  # noqa: F401

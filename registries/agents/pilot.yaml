@@ -1,0 +1,29 @@
+id: pilot
+version: 1
+role: Place a signed pilot through the product's delivery channel, track it, keep the customer informed
+goal: Every signed pilot inside the product's limits ordered exactly once after the owner approves, and the customer told each status
+triggers: [pilot.signed, pilot.submitted, pilot.status_changed]
+model:
+  primary: groq:openai/gpt-oss-20b
+  fallback: [groq:openai/gpt-oss-120b, offline:rules]
+  effort: low
+  max_output_tokens: 800
+  max_cost_usd_per_day: 0.5
+memory: {reads: [prospect, company, work, business], writes: [work, prospect]}
+context_recipe:
+  include: [prospect_file, product_entry, commitments, order]
+  exclude: [other_prospects]
+  budget_tokens: 2000
+  untrusted: [trigger.text, order.request_text]
+instructions: |
+  On pilot.signed: propose submit_order with the product id and request_text. Check the request
+  against the product's limits first; if a limit excludes it, propose handoff_to_owner (out_of_scope).
+  On pilot.submitted or pilot.status_changed: propose ONE send_message (template update-v1) telling
+  the customer the new status in one or two plain sentences.
+tools:
+  submit_order: wait
+  order_status: act
+  send_message: tell
+  handoff_to_owner: tell
+never_sees: [other_prospects, outreach_tools, registry_write]
+lineage: {created: 2026-12-21, changed_by: owner-tamagn}

@@ -1,0 +1,245 @@
+"""ONE graph runs every agent: the agent is data (a registry record), the graph is the executor.
+
+Thread ids are worked out from the work, so a restart finds the run again:
+  prospect:<person>      outreach + conversation (one thread per person: one writer per person file)
+  pilot:<company>:<n>    the pilot agent (one writer per order)
+  lead:<session>         the lead agent's digest
+
+  build_context -> propose -> policy_check --act/tell--> kill_gate -> execute -> record
+                                    |--wait--> request_approval -> await_owner -> after_owner -> policy_check
+                                    |--defer--> record (parked until the clock allows)
+                                    |--never--> record
+Rules: durability="sync"; every side effect in its own node with a fixed key; interrupt() alone in
+its node; after a crash resume with invoke(None), never with the input again.
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from typing import Any, Optional, TypedDict
+
+from langgraph.graph import END, START, StateGraph
+from langgraph.runtime import Runtime
+from langgraph.types import interrupt
+
+from .. import memory
+from ..context.recipes import build_context
+from ..context.render import render
+from ..executor.policy import decide_tier
+from ..pi.schema import blank
+
+
+class StepState(TypedDict, total=False):
+    thread: str
+    subject: str                # person id (prospect threads) or order key (pilot threads)
+    agent_id: str
+    event: dict
+    context_pack: dict
+    proposed: Optional[dict]
+    model_meta: dict
+    tier: Optional[str]
+    rule_id: Optional[str]
+    detail: dict
+    on_no: Optional[dict]
+    decision: Optional[dict]
+    approval_id: Optional[str]
+    action_seq: int
+    result: Optional[dict]
+    paused: bool
+
+
+@dataclass
+class Deps:
+    """Live services, passed as LangGraph run context: NOT checkpointed (no secrets in checkpoints)."""
+    engine: Any
+
+
+def crash_point(point: str) -> None:
+    """Fault injection for the test bed: CRASH=<point> kills the process there, once per data dir."""
+    want = os.environ.get("CRASH")
+    if want != point:
+        return
+    from ..config import data_dir
+    flag = data_dir() / f"crashed-{point}"
+    if flag.exists():
+        return
+    flag.write_text("1")
+    print(f"[pid {os.getpid()}] CRASH injected at {point}", flush=True)
+    os._exit(17)
+
+
+def _tr(e, state, node, **kw):
+    e.tracer.step(thread=state.get("thread"), node=node, agent=state.get("agent_id"), vnow=memory.vnow(e.store),
+                  event_id=(state.get("event") or {}).get("id"), seq=state.get("action_seq", 0), **kw)
+
+
+def n_build_context(state: StepState, runtime: Runtime[Deps]):
+    e = runtime.context.engine
+    ev = state["event"]
+    agent_id = state.get("agent_id") or e.reg.agent_for(ev.get("type", "")) or "conversation"
+    agent = e.reg.agents[agent_id]
+    extra = e.context_extra(agent, ev, state.get("subject", ""))
+    pack = build_context(agent, e.reg, runtime.store, ev, state.get("subject", ""), extra)
+    if "digest_draft" in extra:
+        pack["digest_draft"] = extra["digest_draft"]
+    _tr(e, {**state, "agent_id": agent_id}, "build_context", trigger=ev.get("type"), context_size=pack.get("_size_tokens"),
+        registry_versions=pack["registry_versions"], trimmed=pack.get("_trimmed", False),
+        untrusted_flag=pack["trigger"]["untrusted"]["flag_instruction_like"])
+    return {"agent_id": agent_id, "context_pack": pack, "proposed": None, "tier": None, "rule_id": None,
+            "detail": {}, "decision": None, "on_no": None, "result": None, "approval_id": None, "paused": False}
+
+
+def _finish_action(e, state, action: dict) -> dict:
+    """Code fills what a model must not decide: recipient, trigger, rendered text with registry prices."""
+    a = dict(action)
+    subject = state.get("subject", "")
+    if state.get("thread", "").startswith("prospect:"):
+        a["to"] = subject                     # a prospect thread can only write to its own person
+    elif not a.get("to"):
+        a["to"] = (state.get("context_pack") or {}).get("prospect", {}).get("person_id") or ""
+    a["trigger_type"] = state["event"].get("type")
+    if a.get("kind") in ("send_message", "book_call") or (a.get("kind") == "handoff_to_owner" and a.get("body")):
+        if not a.get("template_id"):
+            a["template_id"] = "reply-v1"
+        person = memory.pipeline_get(e.store, a["to"]) if a.get("to") else {}
+        a["model_body"] = a.get("body", "")
+        a["body"] = render(e.reg, a, person)
+        a["registry_versions"] = e.reg.version_stamp()
+    return a
+
+
+def n_propose(state: StepState, runtime: Runtime[Deps]):
+    e = runtime.context.engine
+    agent = e.reg.agents[state["agent_id"]]
+    pack = state["context_pack"]
+    res = e.pi.propose(agent, e.system_prompt(agent), pack, vday=pack["now"][:10])
+    action = res.action
+    if action is None:
+        reason = "model_unavailable"
+        if state.get("thread", "").startswith("prospect:") and state["event"].get("type") == "mail.reply":
+            action = blank(kind="handoff_to_owner", reason_code=reason, note=res.error)  # a reply is never dropped
+        else:
+            action = blank(kind="none", note=res.error)
+    action = _finish_action(e, state, action)
+    meta = {"spec": res.spec, "tokens_in": res.tokens_in, "tokens_out": res.tokens_out, "cost_usd": res.cost_usd,
+            "attempts": res.attempts, "over_budget": res.over_budget}
+    _tr(e, state, "propose", model=res.spec, cost_usd=res.cost_usd, tokens=[res.tokens_in, res.tokens_out],
+        attempts=res.attempts, action={k: v for k, v in action.items() if k != "model_body"},
+        registry_versions=pack["registry_versions"])
+    return {"proposed": action, "model_meta": meta}
+
+
+def n_policy_check(state: StepState, runtime: Runtime[Deps]):
+    crash_point("after_draft")
+    e = runtime.context.engine
+    action = state.get("proposed") or blank()
+    person = memory.pipeline_get(runtime.store, action.get("to") or "") if action.get("to") else {}
+    approved = bool(state.get("decision") and state["decision"].get("decision") in ("approve", "edit"))
+    tier, rule, detail = decide_tier(action, e.reg.agents[state["agent_id"]], e.reg, runtime.store, approved=approved,
+                                     over_budget=(state.get("model_meta") or {}).get("over_budget", False),
+                                     company=person.get("company_id"), company_size=person.get("company_size"),
+                                     now=memory.vnow(runtime.store))
+    on_no = None
+    if tier == "wait" and action.get("kind") == "send_message" and action.get("discount_pct"):
+        on_no = {**action, "discount_pct": 0.0, "include_price": True}
+        on_no["body"] = render(e.reg, on_no, person)
+    _tr(e, state, "policy_check", tier=tier, rule=rule, detail=detail, kind=action.get("kind"))
+    return {"tier": tier, "rule_id": rule, "detail": detail, "on_no": on_no}
+
+
+def n_request_approval(state: StepState, runtime: Runtime[Deps]):
+    """Side effect in its own node, BEFORE the interrupt node, with a fixed key."""
+    e = runtime.context.engine
+    a = state["proposed"]
+    key = f"{state['thread']}:{state.get('action_seq', 0)}:approval"
+    item = e.approval_item(state, a)
+    e.run_once(key, "approval_request", item, do=lambda k: e.world.approval_request(item, k), find=lambda k: None)
+    runtime.store.put(("approvals",), key, {"thread": state["thread"], "item": item, "status": "pending",
+                                            "type": "action", "at": memory.vnow(runtime.store)})
+    _tr(e, state, "request_approval", approval_id=key, rule=state.get("rule_id"))
+    return {"approval_id": key}
+
+
+def n_await_owner(state: StepState, runtime: Runtime[Deps]):
+    """Nothing but the interrupt: this node re-runs from its first line on resume."""
+    decision = interrupt({"approval_id": state.get("approval_id"), "waiting_for": "owner"})
+    return {"decision": decision if isinstance(decision, dict) else {"decision": str(decision)}}
+
+
+def n_after_owner(state: StepState, runtime: Runtime[Deps]):
+    e = runtime.context.engine
+    d = state.get("decision") or {}
+    a = dict(state["proposed"])
+    runtime.store.put(("approvals",), state["approval_id"], {**(runtime.store.get(("approvals",), state["approval_id"]).value),
+                                                             "status": d.get("decision"), "decided_at": memory.vnow(runtime.store)})
+    person = memory.pipeline_get(runtime.store, a.get("to") or "") if a.get("to") else {}
+    if a.get("discount_pct") and person.get("company_id"):  # one offer per company (R13)
+        memory.set_company_offer(runtime.store, person["company_id"],
+                                 {"discount_pct": a["discount_pct"], "decision": "approve" if d.get("decision") in ("approve", "edit") else "refuse",
+                                  "approval_id": state["approval_id"], "product_id": a.get("product_id"), "at": memory.vnow(runtime.store)})
+    _tr(e, state, "after_owner", decision=d.get("decision"))
+    if d.get("decision") == "edit" and d.get("edited_body"):
+        memory.remember(runtime.store, ("business",), {"kind": "owner_edit", "before": a.get("body"), "after": d["edited_body"],
+                                                       "agent": state["agent_id"]}, source=f"approval:{state['approval_id']}")
+        a["body"] = d["edited_body"]
+        return {"proposed": a}
+    if d.get("decision") == "approve":
+        if a.get("registry_versions") and a["registry_versions"] != e.reg.version_stamp() and a.get("kind") == "send_message":
+            a["body"] = render(e.reg, a, person)  # the owner changed something meanwhile: prices re-rendered fresh
+            a["registry_versions"] = e.reg.version_stamp()
+        return {"proposed": a}
+    memory.remember(runtime.store, ("business",), {"kind": "owner_refusal", "action": a.get("kind"), "rule": state.get("rule_id"),
+                                                   "agent": state["agent_id"]}, source=f"approval:{state['approval_id']}")
+    if state.get("on_no"):
+        return {"proposed": state["on_no"], "decision": None}
+    return {"proposed": blank(kind="none", note="owner said no"), "decision": None}
+
+
+def n_kill_gate(state: StepState, runtime: Runtime[Deps]):
+    if runtime.context.engine.control.killed():
+        runtime.store.put(("killed_threads",), state["thread"], {"at": memory.vnow(runtime.store)})
+        interrupt({"paused": "kill switch is on"})
+        return {"paused": True}
+    runtime.store.delete(("killed_threads",), state["thread"])
+    return {"paused": False}
+
+
+def n_execute(state: StepState, runtime: Runtime[Deps]):
+    e = runtime.context.engine
+    result = e.execute(state)
+    _tr(e, state, "execute", kind=(state.get("proposed") or {}).get("kind"), tier=state.get("tier"), result=result)
+    return {"result": result}
+
+
+def n_defer(state: StepState, runtime: Runtime[Deps]):
+    e = runtime.context.engine
+    e.defer(state)
+    return {}
+
+
+def n_record(state: StepState, runtime: Runtime[Deps]):
+    e = runtime.context.engine
+    _tr(e, state, "record", tier=state.get("tier"), rule=state.get("rule_id"), kind=(state.get("proposed") or {}).get("kind"))
+    return {"action_seq": state.get("action_seq", 0) + 1}
+
+
+def build_graph():
+    g = StateGraph(StepState, context_schema=Deps)
+    for name, fn in [("build_context", n_build_context), ("propose", n_propose), ("policy_check", n_policy_check),
+                     ("request_approval", n_request_approval), ("await_owner", n_await_owner),
+                     ("after_owner", n_after_owner), ("kill_gate", n_kill_gate), ("execute", n_execute),
+                     ("defer", n_defer), ("record", n_record)]:
+        g.add_node(name, fn)
+    g.add_edge(START, "build_context")
+    g.add_edge("build_context", "propose")
+    g.add_edge("propose", "policy_check")
+    g.add_conditional_edges("policy_check", lambda s: {"act": "kill_gate", "tell": "kill_gate", "wait": "request_approval",
+                                                       "defer": "defer", "never": "record"}[s["tier"]])
+    g.add_edge("request_approval", "await_owner")
+    g.add_edge("await_owner", "after_owner")
+    g.add_edge("after_owner", "policy_check")
+    g.add_conditional_edges("kill_gate", lambda s: "kill_gate" if s.get("paused") else "execute")
+    g.add_edge("execute", "record")
+    g.add_edge("defer", "record")
+    g.add_edge("record", END)
+    return g

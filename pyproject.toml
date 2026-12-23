@@ -1,0 +1,13 @@
+[project]
+name = "trp2-operator-agent"
+version = "0.3.0"
+description = "TRP2 Week 3 operator agent: registries + one executor + LangGraph workflows + the Pi provider layer"
+requires-python = ">=3.10"
+dependencies = [
+  "langgraph>=1.3,<2", "langgraph-checkpoint-sqlite>=3.2,<4", "pydantic>=2.7,<3", "pyyaml>=6",
+  "anthropic>=2.25,<3", "groq>=1.7,<2", "python-dotenv>=1.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "tests"]

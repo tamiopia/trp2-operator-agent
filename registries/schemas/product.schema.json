@@ -1,0 +1,258 @@
+{
+ "$defs": {
+  "Discount": {
+   "properties": {
+    "id": {
+     "title": "Id",
+     "type": "string"
+    },
+    "pct": {
+     "title": "Pct",
+     "type": "number"
+    },
+    "applies_to": {
+     "default": "pilot",
+     "title": "Applies To",
+     "type": "string"
+    },
+    "note": {
+     "default": "",
+     "title": "Note",
+     "type": "string"
+    }
+   },
+   "required": [
+    "id",
+    "pct"
+   ],
+   "title": "Discount",
+   "type": "object"
+  },
+  "Evidence": {
+   "properties": {
+    "id": {
+     "title": "Id",
+     "type": "string"
+    },
+    "claim": {
+     "title": "Claim",
+     "type": "string"
+    },
+    "file": {
+     "title": "File",
+     "type": "string"
+    },
+    "measured": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Measured"
+    }
+   },
+   "required": [
+    "id",
+    "claim",
+    "file"
+   ],
+   "title": "Evidence",
+   "type": "object"
+  },
+  "Limit": {
+   "properties": {
+    "id": {
+     "title": "Id",
+     "type": "string"
+    },
+    "text": {
+     "title": "Text",
+     "type": "string"
+    },
+    "excludes": {
+     "items": {
+      "type": "string"
+     },
+     "title": "Excludes",
+     "type": "array"
+    }
+   },
+   "required": [
+    "id",
+    "text"
+   ],
+   "title": "Limit",
+   "type": "object"
+  },
+  "Objection": {
+   "properties": {
+    "q": {
+     "title": "Q",
+     "type": "string"
+    },
+    "a": {
+     "title": "A",
+     "type": "string"
+    },
+    "evidence": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Evidence"
+    }
+   },
+   "required": [
+    "q",
+    "a"
+   ],
+   "title": "Objection",
+   "type": "object"
+  },
+  "Offer": {
+   "properties": {
+    "unit": {
+     "title": "Unit",
+     "type": "string"
+    },
+    "price_usd": {
+     "title": "Price Usd",
+     "type": "number"
+    },
+    "pilot": {
+     "anyOf": [
+      {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Pilot"
+    },
+    "approved_discounts": {
+     "items": {
+      "$ref": "#/$defs/Discount"
+     },
+     "title": "Approved Discounts",
+     "type": "array"
+    }
+   },
+   "required": [
+    "unit",
+    "price_usd"
+   ],
+   "title": "Offer",
+   "type": "object"
+  }
+ },
+ "properties": {
+  "id": {
+   "title": "Id",
+   "type": "string"
+  },
+  "version": {
+   "title": "Version",
+   "type": "integer"
+  },
+  "status": {
+   "enum": [
+    "draft",
+    "live",
+    "paused",
+    "retired"
+   ],
+   "title": "Status",
+   "type": "string"
+  },
+  "owner": {
+   "title": "Owner",
+   "type": "string"
+  },
+  "delivers": {
+   "title": "Delivers",
+   "type": "string"
+  },
+  "harness_version": {
+   "anyOf": [
+    {
+     "type": "string"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "default": null,
+   "title": "Harness Version"
+  },
+  "fit_signals": {
+   "items": {
+    "type": "string"
+   },
+   "title": "Fit Signals",
+   "type": "array"
+  },
+  "offer": {
+   "$ref": "#/$defs/Offer"
+  },
+  "evidence": {
+   "items": {
+    "$ref": "#/$defs/Evidence"
+   },
+   "title": "Evidence",
+   "type": "array"
+  },
+  "limits": {
+   "items": {
+    "$ref": "#/$defs/Limit"
+   },
+   "title": "Limits",
+   "type": "array"
+  },
+  "delivery_channel": {
+   "additionalProperties": true,
+   "title": "Delivery Channel",
+   "type": "object"
+  },
+  "capacity": {
+   "additionalProperties": true,
+   "title": "Capacity",
+   "type": "object"
+  },
+  "objections": {
+   "items": {
+    "$ref": "#/$defs/Objection"
+   },
+   "title": "Objections",
+   "type": "array"
+  },
+  "lineage": {
+   "additionalProperties": true,
+   "title": "Lineage",
+   "type": "object"
+  }
+ },
+ "required": [
+  "id",
+  "version",
+  "status",
+  "owner",
+  "delivers",
+  "offer",
+  "evidence",
+  "delivery_channel"
+ ],
+ "title": "Product",
+ "type": "object"
+}

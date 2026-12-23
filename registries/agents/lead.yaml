@@ -1,0 +1,23 @@
+id: lead
+version: 1
+role: Plan toward the owner's goal, queue due work for specialists, report against the measure
+goal: The owner's measure on track; every due follow-up queued once; one digest a day
+triggers: [session.started, heartbeat, owner.changed]
+model:
+  primary: anthropic:claude-opus-5-6
+  fallback: [groq:openai/gpt-oss-120b, offline:rules]
+  effort: low
+  max_output_tokens: 1500
+  max_cost_usd_per_day: 1.5
+memory: {reads: [business, work, forecasts], writes: [work, forecasts]}
+context_recipe:
+  include: [goal, pipeline_summary, open_commitments, pending_approvals, spend]
+  exclude: [prospect_mail_bodies]
+  budget_tokens: 4000
+instructions: |
+  Write the owner's daily digest: the goal and where the measure stands, whether it is at risk,
+  approvals waiting (with what each one does), hand-offs with their reasons, and spend. Plain, short.
+  Propose report_to_owner with the digest in body.
+tools: {route_event: act, report_to_owner: tell}
+never_sees: [prospect_mail_bodies, send_tools, delivery_tools, registry_write]
+lineage: {created: 2026-12-21, changed_by: owner-tamagn}

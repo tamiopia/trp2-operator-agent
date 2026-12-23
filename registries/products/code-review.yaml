@@ -1,0 +1,20 @@
+# Second product: proves a new product is a new registry entry, not new code.
+id: code-review
+version: 1
+status: live
+owner: owner-tamagn
+delivers: A one-time written review of one repository's riskiest module, with file and line for every finding
+fit_signals: [no reviewer, review, audit, upcoming release, quality]
+offer:
+  unit: review
+  price_usd: 400
+  pilot: null
+  approved_discounts: []
+evidence:
+  - {id: ev-review-sample, claim: "Finds and explains concrete defects with file and line", file: "trp2-verified-delivery-harness/docs/sample-review.md", measured: 2026-12-20}
+limits:
+  - {id: lim-one-repo, text: "One repository per review", excludes: [monorepo migration]}
+delivery_channel: {kind: owner-manual, tools: []}
+capacity: {pilots_at_once: 2, lead_time_days: 3}
+objections: []
+lineage: {created: 2026-12-21, changed_by: owner-tamagn}
