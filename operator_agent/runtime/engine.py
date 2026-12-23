@@ -121,6 +121,14 @@ class Engine:
                 "if_no": ("the reply goes out at the registry price, without the discount: " + on_no["body"]) if on_no else "nothing is sent",
                 "expires_after_days": 3}
 
+    def person_for(self, thread: str, subject: str) -> str:
+        if thread.startswith("pilot:"):
+            it = self.store.get(("orders",), subject)
+            return (it.value.get("person_id") if it else "") or ""
+        if thread.startswith("prospect:"):
+            return subject
+        return ""
+
     def context_extra(self, agent, ev: dict, subject: str) -> dict:
         extra: dict = {}
         inc = set((agent.context_recipe or {}).get("include", []))
