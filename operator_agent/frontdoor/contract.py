@@ -29,9 +29,28 @@ def normalize_event(args: dict) -> dict:
     return ev
 
 
+def _safe(sid: str) -> str:
+    return "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in sid)[:120]
+
+
 class FrontDoor:
+    """Each session gets its own data folder (data/sessions/<session_id>/), so one agent process can
+    serve many practice runs, and a restart finds the current session from data/current_session."""
+
     def __init__(self, engine: Engine | None = None):
-        self.engine = engine or Engine()
+        if engine is None:
+            from ..config import data_dir
+            base = data_dir()
+            ptr = base / "current_session"
+            cur = ptr.read_text().strip() if ptr.exists() else ""
+            sub = base / "sessions" / cur if cur else base
+            sub.mkdir(parents=True, exist_ok=True)
+            (sub / "traces").mkdir(exist_ok=True)
+            engine = Engine(data=sub)
+            self._base = base
+        else:
+            self._base = None
+        self.engine = engine
 
     def describe(self, args: dict | None = None) -> dict:
         reg = self.engine.reg
@@ -48,6 +67,14 @@ class FrontDoor:
                 "started_at": args.get("virtual_now"), "owner": args.get("owner")}
         if e.session().get("session_id") == sid:
             return {"accepted": True, "session_id": sid, "duplicate": True}
+        if self._base is not None and e.session().get("session_id") not in (None, sid):
+            sub = self._base / "sessions" / _safe(sid)       # a new session: a fresh data folder
+            (sub / "traces").mkdir(parents=True, exist_ok=True)
+            with e.work_lock:
+                self.engine = e = Engine(data=sub)
+            (self._base / "current_session").write_text(_safe(sid))
+        elif self._base is not None:
+            (self._base / "current_session").write_text("")  # first session uses the base folder
         e.set_session(sess)
         if (args.get("world") or {}).get("mcp_url"):
             e._world = None  # the session's world door wins over env and over a test world
