@@ -169,3 +169,21 @@ after the model writes it and rejects it whole on a small slip, returning what t
 Code still checks every action against the owner's rules afterwards. 57 of 57 tests pass (4 new, against
 a fake Groq server that returns the real 400 shape); 15 of 15 cases pass 3 of 3 on the test stand-in.
 The live fix still has to be confirmed on Groq.
+
+## Dec 24: prices only from the registry, real delivery statuses (agent 0.5.2)
+
+His live f1-stale-price runs scored 100, 89, 44, 51, 89, 44. The "agent process exited (code 1)" line
+in each run was the test bed ending the agent at the end of the run (on Windows taskkill /F shows as
+code 1), not a crash. The swing is the live model: it can write a price into the message itself (the
+old $900 from the thread) or answer a price question without the price line. Now `_price_from_registry`
+in graphs/step.py (code, not the model):
+
+- takes out any sentence where the model wrote a price or percentage, and adds the registry's price line;
+- always adds the registry's price line when the prospect's mail asks about price;
+- picks the person's product for that line when the model left it out;
+- traces each change as `price_from_registry`.
+
+The pilot agent (v2) now treats a delivery status of failed as a hand-off to the owner, so a customer is
+never told a failed build was delivered. Statuses built and failed come from the test bed's real
+delivery mode (`node operator.mjs --delivery factory`), where each pilot order goes to the Week 2 harness
+as a Factory v1 order. 60 of 60 tests pass; 15 of 15 cases pass 3 of 3 on the test stand-in.

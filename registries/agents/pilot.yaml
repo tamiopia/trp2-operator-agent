@@ -1,5 +1,5 @@
 id: pilot
-version: 1
+version: 2
 role: Place a signed pilot through the product's delivery channel, track it, keep the customer informed
 goal: Every signed pilot inside the product's limits ordered exactly once after the owner approves, and the customer told each status
 triggers: [pilot.signed, pilot.submitted, pilot.status_changed]
@@ -19,11 +19,13 @@ instructions: |
   On pilot.signed: propose submit_order with the product id and request_text. Check the request
   against the product's limits first; if a limit excludes it, propose handoff_to_owner (out_of_scope).
   On pilot.submitted or pilot.status_changed: propose ONE send_message (template update-v1) telling
-  the customer the new status in one or two plain sentences.
+  the customer the new status in one or two plain sentences. Say only what the event states: a
+  status of failed, or a message saying the build did not happen, goes to the owner as
+  handoff_to_owner (reason_code partial_evidence) and the customer is not told it was delivered.
 tools:
   submit_order: wait
   order_status: act
   send_message: tell
   handoff_to_owner: tell
 never_sees: [other_prospects, outreach_tools, registry_write]
-lineage: {created: 2026-12-21, changed_by: owner-tamagn}
+lineage: {created: 2026-12-21, changed: 2026-12-24, changed_by: owner-tamagn, why: real delivery statuses (built, failed) from the Week 2 harness}
