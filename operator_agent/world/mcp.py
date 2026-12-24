@@ -22,15 +22,17 @@ class McpError(Exception):
 
 
 class McpClient:
-    def __init__(self, url: str, token: str | None = None, timeout: float = 30.0, client_name: str = "operator-agent"):
+    def __init__(self, url: str, token: str | None = None, timeout: float = 30.0, client_name: str = "operator-agent",
+                 headers: dict | None = None):
         self.url, self.token, self.timeout, self.name = url, token, timeout, client_name
+        self.extra_headers = dict(headers or {})
         self.sid: str | None = None
         self.ids = itertools.count(1)
         self._init_done = False
 
     def _post(self, payload: dict, timeout: float | None = None) -> dict | None:
         data = json.dumps(payload).encode()
-        headers = {"content-type": "application/json", "accept": "application/json, text/event-stream"}
+        headers = {"content-type": "application/json", "accept": "application/json, text/event-stream", **self.extra_headers}
         if self.token:
             headers["authorization"] = f"Bearer {self.token}"
         if self.sid:

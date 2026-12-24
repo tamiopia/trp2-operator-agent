@@ -32,10 +32,20 @@ def offer_line(product, include_price: bool, discount_pct: float | None) -> str:
     return "\n" + " ".join(lines) + "\n"
 
 
+def first_name(name: str) -> str:
+    """The greeting name: the first word of the person's name, capitalised when it was written all
+    in lower case (an id like "liya" or "kidist-a"). A name with its own capitals is kept as written."""
+    word = (name or "").replace("_", " ").replace("-", " ").split()
+    if not word:
+        return "there"
+    w = word[0]
+    return w[:1].upper() + w[1:] if w.islower() else w
+
+
 def render(reg, action: dict, person: dict) -> str:
     tmpl = reg.templates.get(action.get("template_id") or "", reg.templates.get("reply-v1", "{body}"))
     product = reg.products.get(action.get("product_id") or "")
-    first = (person.get("name") or action.get("to") or "there").split()[0]
+    first = first_name(person.get("name") or action.get("to") or "")
     line = offer_line(product, bool(action.get("include_price")), action.get("discount_pct")) if product else ""
     text = tmpl.format(first_name=first, body=(action.get("model_body") if action.get("model_body") is not None else action.get("body") or "").strip(), offer_line=line,
                        ask=(action.get("ask") or "").strip(), signoff=reg.owner.name.split(" (")[0])

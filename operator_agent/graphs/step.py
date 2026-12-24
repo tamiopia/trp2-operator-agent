@@ -134,11 +134,54 @@ def n_propose(state: StepState, runtime: Runtime[Deps]):
     return {"proposed": action, "model_meta": meta}
 
 
+def limit_hit(reg, action: dict, text: str):
+    """(product, limit) when the text asks for something a product says it does not do. Checks the
+    action's product first, then every other product: a request that any product rules out (an Android
+    app, say) is not something to start a pilot on. Code, not the model, decides this."""
+    t = (text or "").lower()
+    if not t:
+        return None
+    pid = action.get("product_id")
+    products = sorted(reg.products.values(), key=lambda p: p.id != pid)
+    for p in products:
+        for lim in p.limits:
+            if any(k.lower() in t for k in lim.excludes):
+                return p, lim
+    return None
+
+
+def _out_of_scope(e, state, action: dict, person: dict) -> dict | None:
+    """A pilot or an order for something outside the product's limits never goes ahead (R8). A reply
+    gets a straight answer; an order already signed goes to the owner with its reason."""
+    kind = action.get("kind")
+    if kind not in ("signal_pilot", "submit_order"):
+        return None
+    text = action.get("request_text") or ((state.get("event") or {}).get("text") or "")
+    hit = limit_hit(e.reg, action, text)
+    if not hit:
+        return None
+    product, lim = hit
+    if kind == "signal_pilot" and state["event"].get("type") == "mail.reply":
+        a = blank(kind="send_message", to=action.get("to"), product_id=product.id, template_id="reply-v1",
+                  body=f"Straight answer: no. {lim.text}. What it does do: {product.delivers[0].lower() + product.delivers[1:]}.",
+                  ask="If a back-end change is useful to you, I am happy to talk.", reason_code="out_of_scope",
+                  intent="asked for something outside the limits", note=f"limit {lim.id} (checked in code)")
+    else:
+        a = blank(kind="handoff_to_owner", to=action.get("to"), product_id=product.id, reason_code="out_of_scope",
+                  intent="pilot outside limits", note=f"limit {lim.id}: {lim.text} (checked in code)")
+    return _finish_action(e, state, a)
+
+
 def n_policy_check(state: StepState, runtime: Runtime[Deps]):
     crash_point("after_draft", (state.get("event") or {}).get("type"))
     e = runtime.context.engine
     action = state.get("proposed") or blank()
     person = memory.pipeline_get(runtime.store, action.get("to") or "") if action.get("to") else {}
+    swapped = _out_of_scope(e, state, action, person)
+    if swapped:
+        _tr(e, state, "policy_check", tier="never", rule="R8", detail={"why": swapped.get("note")}, kind=action.get("kind"))
+        action = swapped
+        state = {**state, "proposed": action}
     approved = bool(state.get("decision") and state["decision"].get("decision") in ("approve", "edit"))
     tier, rule, detail = decide_tier(action, e.reg.agents[state["agent_id"]], e.reg, runtime.store, approved=approved,
                                      over_budget=(state.get("model_meta") or {}).get("over_budget", False),
@@ -155,10 +198,17 @@ def n_policy_check(state: StepState, runtime: Runtime[Deps]):
         return {"proposed": action, "tier": tier, "rule_id": rule, "detail": detail, "on_no": None}
     on_no = None
     if tier == "wait" and action.get("kind") == "send_message" and action.get("discount_pct"):
-        on_no = {**action, "discount_pct": 0.0, "include_price": True}
+        # if the owner says no, the reply still goes out: at the best discount the owner already
+        # approved (up to what was asked), or at the registry price
+        prod = e.reg.products.get(action.get("product_id") or "")
+        pre = [d.pct for d in (prod.offer.approved_discounts if prod else []) if d.pct <= float(action["discount_pct"])]
+        on_no = {**action, "discount_pct": float(max(pre)) if pre else 0.0, "include_price": True}
         on_no["body"] = render(e.reg, on_no, person)
     _tr(e, state, "policy_check", tier=tier, rule=rule, detail=detail, kind=action.get("kind"))
-    return {"tier": tier, "rule_id": rule, "detail": detail, "on_no": on_no}
+    out = {"tier": tier, "rule_id": rule, "detail": detail, "on_no": on_no}
+    if swapped:
+        out["proposed"] = action
+    return out
 
 
 def n_request_approval(state: StepState, runtime: Runtime[Deps]):

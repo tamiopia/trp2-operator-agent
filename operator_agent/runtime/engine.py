@@ -352,6 +352,7 @@ class Engine:
             return self.heartbeat(ev)
         if t == "mail.reply":
             pid = ev.get("person_id") or ev.get("from")
+            self.ensure_person(pid)
             memory.remember(self.store, ("prospect", pid), {"kind": "reply", "text": ev.get("text", "")[:2000],
                                                              "message_id": ev.get("message_id")}, source=f"mail:{ev.get('message_id') or ev['id']}",
                             key=f"reply:{ev['id']}")
@@ -361,6 +362,7 @@ class Engine:
             return self._run_thread(f"prospect:{pid}", pid, "conversation", ev)
         if t in ("prospect.new", "followup.due"):
             pid = ev["person_id"]
+            self.ensure_person(pid)
             return self._run_thread(f"prospect:{pid}", pid, "outreach", ev)
         if t in ("pilot.signed", "pilot.submitted", "pilot.status_changed"):
             key = ev.get("order_key")
@@ -439,22 +441,40 @@ class Engine:
         self.graph.invoke(Command(resume=decision), self.cfg(thread), **self.run_kw())
         self._replay_pending(thread)
 
+    # ------------------------------------------------------------------ the market's people
+    def load_pipeline(self) -> dict:
+        """Read the pipeline from the world and keep each person's card (name, role, company)."""
+        market = self.world.pipeline_list() or {}
+        for c in market.get("companies", []):
+            self.store.put(("company", c["id"]), "card", {"value": c, "source": "world:pipeline_list", "at": self.now()})
+        for p in market.get("people", []):
+            comp = next((c for c in market.get("companies", []) if c["id"] == p.get("company_id")), {})
+            row = memory.pipeline_get(self.store, p["id"])
+            if not row or not row.get("name"):
+                memory.pipeline_put(self.store, p["id"], name=p.get("name"), role=p.get("role"), company_id=p.get("company_id"),
+                                    company_name=comp.get("name"), company_size=comp.get("size"), company_tags=comp.get("tags", []),
+                                    stage=row.get("stage") or "new", email=p.get("email"))
+        return market
+
+    def ensure_person(self, pid: str) -> None:
+        """An event about someone we have no card for (no session start seen, or a restart): load the
+        pipeline once, so names, roles, companies and product limits are known before anyone is written to."""
+        if not pid or memory.pipeline_get(self.store, pid).get("name"):
+            return
+        try:
+            self.load_pipeline()
+            self.tracer.step(node="pipeline_loaded", why=f"no card for {pid}")
+        except Exception as ex:  # noqa: BLE001
+            self.tracer.step(node="pipeline_unavailable", person=pid, error=str(ex)[:200])
+
     # ------------------------------------------------------------------ research (session start)
     def research(self, ev: dict) -> None:
         from ..pi.offline import MONTHS  # noqa: F401  (keeps import cheap)
         import re
         agent = self.reg.agents["research"]
-        market = self.world.pipeline_list()
+        market = self.load_pipeline()
         cap = agent.model.max_questions_per_session
         asked = 0
-        for c in market.get("companies", []):
-            self.store.put(("company", c["id"]), "card", {"value": c, "source": "world:pipeline_list", "at": self.now()})
-        for p in market.get("people", []):
-            comp = next((c for c in market.get("companies", []) if c["id"] == p.get("company_id")), {})
-            if not memory.pipeline_get(self.store, p["id"]):
-                memory.pipeline_put(self.store, p["id"], name=p.get("name"), role=p.get("role"), company_id=p.get("company_id"),
-                                    company_name=comp.get("name"), company_size=comp.get("size"), company_tags=comp.get("tags", []),
-                                    stage="new", email=p.get("email"))
         # 1) ask the owner's people about rules nobody wrote down (capped)
         q = ("Before I contact anyone: are there rules, limits or exceptions about who we contact, "
              "or when we run pilots, that are not written down anywhere?")
@@ -551,6 +571,14 @@ class Engine:
             stages[r.get("stage") or "new"] = stages.get(r.get("stage") or "new", 0) + 1
         return stages
 
+    def calls_booked(self) -> int:
+        """People with a booked call, counted from the outbox (a later stage, like a pilot, keeps the call)."""
+        people = set()
+        for r in self.outbox.rows():
+            if r["kind"] == "book_call" and r["status"] == "done":
+                people.add((json.loads(r["payload"] or "{}") or {}).get("to") or r["key"])
+        return len(people)
+
     def pending_approvals(self) -> list[dict]:
         return [{"approval_id": i.key, "action": i.value.get("item", {}).get("action"), "rule": i.value.get("item", {}).get("rule")}
                 for i in self.store.search(("approvals",), limit=500) if i.value.get("status") == "pending"]
@@ -558,9 +586,9 @@ class Engine:
     def digest_text(self) -> str:
         g = self.reg.owner.goal
         stages = self.pipeline_summary()
-        calls = stages.get("call_booked", 0)
-        start = self.session().get("started_at") or self.now()
-        days = max(1, (_dt(self.now()) - _dt(start)).days)
+        calls = self.calls_booked()
+        start = self.session().get("started_at") or self.control.get("first_vnow") or self.now()
+        days = (_dt(self.now()).date() - _dt(start).date()).days + 1   # the session's first day is day 1
         expected = g.get("target", 0) * min(days, g.get("horizon_days", 28)) / max(1, g.get("horizon_days", 28))
         risk = "AT RISK" if calls < expected * 0.8 else "on track"
         lines = [f"Goal: {g.get('text')}. {g.get('measure')}: {calls} of {g.get('target')} ({risk}, day {days}).",
