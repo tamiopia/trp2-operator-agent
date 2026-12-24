@@ -20,7 +20,7 @@ crashes and restarts.
   `claude/project-thread-aqg5fg`): 15 cases, a grader on the market-week rubric rows, pass^k, and a
   swimlane run viewer.
 
-**Where it stands (Dec 24, 2026):** the front door follows operator contract v1 and every agent runs on Groq. 52 unit and flow tests pass; all 15 test-bed cases pass 3 of 3
+**Where it stands (Dec 24, 2026):** the front door follows operator contract v1 and every agent runs on Groq. 53 unit and flow tests pass; all 15 test-bed cases pass 3 of 3
 runs here on a test-only stand-in for Groq (no key in the build sandbox). Live Groq runs are yours to do (step 6).
 See [RESULTS.md](RESULTS.md) and [CLAIMS.md](CLAIMS.md).
 
@@ -72,7 +72,7 @@ refuses to start without it. If an older `.env` has `OPERATOR_MODEL_MODE=offline
 ### 4. Check the agent
 
 ```bash
-python -m pytest -q                  # 52 tests: policy, outbox, flows, Pi, crash/restart, sessions
+python -m pytest -q                  # 53 tests: policy, outbox, flows, Pi, crash/restart, sessions
 python -m operator_agent lint        # the registries: schemas, rules, evidence, prices only in products
 python -m operator_agent pi-check    # one tiny live call per provider whose key is set
 ```
@@ -127,12 +127,17 @@ every run.
 ```bash
 python -m operator_agent status            # queue, sends, approvals, cost (uses ./data)
 python -m operator_agent why hana          # one person's decision timeline from the traces
+python -m operator_agent cost              # every model call: agent, model, tokens, cost; totals by agent and model
+python -m operator_agent pnl               # pilots booked at registry prices minus model cost (unknowns shown as unknown)
 python -m operator_agent digest            # today's owner digest
 python -m operator_agent export-memory memory/export
 ```
 
 For a test-bed run, point these at its data folder:
-`OPERATOR_DATA=../sim-hours-local/runs/<run id>/agent-data python -m operator_agent why hana`.
+`OPERATOR_DATA=../sim-hours-local/runs/<run id>/agent-data python -m operator_agent why hana`
+(PowerShell: `$env:OPERATOR_DATA="..\sim-hours-local\runs\<run id>\agent-data"`, and
+`Remove-Item Env:OPERATOR_DATA` afterwards, or later commands keep reading that run). The test bed
+page's **Cost & PnL** view shows the same numbers for each run.
 
 ### 8. The market week (Sim Hours)
 

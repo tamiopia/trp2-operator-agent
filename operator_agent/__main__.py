@@ -4,6 +4,8 @@
   python -m operator_agent lint           check the registries
   python -m operator_agent pi-check       one tiny live call to each Groq model (needs GROQ_API_KEY)
   python -m operator_agent status         queue, sends, approvals, cost
+  python -m operator_agent cost           every model call (agent, model, tokens, cost), totals by agent and by model
+  python -m operator_agent pnl            profit and loss for the run: pilots booked at registry prices minus model cost
   python -m operator_agent why <person>   one prospect's decision timeline from the traces
   python -m operator_agent digest         today's owner digest
   python -m operator_agent export-memory <dir>   write the long-term memory to JSON (memory/ exports)
@@ -58,10 +60,42 @@ def main(argv: list[str]) -> int:
                 ok = False
                 print(f"{name}:{model}: FAILED {type(ex).__name__}: {ex}")
         return 0 if ok else 1
+    from .config import data_dir
     from .runtime.engine import Engine
-    e = Engine(world=_NoWorld())
+    base = data_dir()   # the current session's folder, as the running agent uses it
+    cur = (base / "current_session").read_text().strip() if (base / "current_session").exists() else ""
+    e = Engine(world=_NoWorld(), data=(base / "sessions" / cur) if cur and (base / "sessions" / cur).exists() else base)
     if cmd == "status":
         print(json.dumps(e.status(), indent=1))
+        return 0
+    if cmd == "cost":
+        c = e.cost_report()
+        print(f"{'time (wall)':19s}  {'day':10s}  {'agent':12s}  {'model':26s}  {'in':>6s}  {'out':>6s}  {'cost $':>9s}  result")
+        import datetime as _dt
+        for r in c["calls"]:
+            t = _dt.datetime.fromtimestamp(r["at"]).strftime("%Y-%m-%d %H:%M:%S")
+            print(f"{t:19s}  {r['vday'] or '':10s}  {r['agent']:12s}  {r['model']:26s}  {r['tokens_in']:>6d}  {r['tokens_out']:>6d}  "
+                  f"{r['cost_usd']:>9.6f}  {'ok' if r['ok'] else 'FAILED ' + (r['error'] or '')[:60]}")
+        for title, key in (("by agent", "by_agent"), ("by model", "by_model")):
+            print(f"\n{title}:")
+            for k, g in sorted(c[key].items()):
+                print(f"  {k:28s} calls {g['calls']:>4d} (failed {g['failed']})  tokens {g['tokens_in']}/{g['tokens_out']}  ${g['cost_usd']:.6f}")
+        t = c["total"]
+        print(f"\ntotal: {t['calls']} calls ({t['failed']} failed), tokens {t['tokens_in']}/{t['tokens_out']}, ${t['cost_usd']:.6f}")
+        return 0
+    if cmd == "pnl":
+        p = e.pnl()
+        fmt = lambda v: "unknown" if v is None else f"${v:,.2f}"  # noqa: E731
+        print("Profit and loss (this run's data folder)")
+        for o in p["orders"]:
+            print(f"  pilot {o['order_id']} ({o['product_id']}, {o['status']}): {fmt(o['price_usd'])}"
+                  + (f" after {o['discount_pct']:g}% off" if o.get("discount_pct") else ""))
+        print(f"Revenue booked (not paid):  {fmt(p['revenue_usd'])}")
+        print(f"Model cost (Groq):         -${p['model_cost_usd']:.4f}")
+        print(f"Delivery cost (harness):    {fmt(p['delivery_cost_usd'])}")
+        print(f"Net before delivery cost:   {fmt(p['net_before_delivery_usd'])}")
+        for n in p["notes"]:
+            print(f"  note: {n}")
         return 0
     if cmd == "why":
         from .observability.why import why

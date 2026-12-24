@@ -273,9 +273,17 @@ class Engine:
                                     request_text=order.get("request_text") or a.get("request_text"), run_id=self.session().get("session_id", "local"))
             r = self.run_once(f"pilot:{order_key}:submit", "submit_order", fields, lambda k: h.submit(fields, k), h.find)
             status = "submitted" if r.get("accepted", True) else "rejected"
+            pilot = product.offer.pilot or {}
+            disc = float(a.get("discount_pct") or 0)
+            price = round(float(pilot["price_usd"]) * (1 - disc / 100), 2) if pilot.get("price_usd") is not None else None
             s.put(("orders",), order_key, {**order, "status": status, "order_id": r.get("order_id", fields["order_id"]),
                                            "harness_version": product.harness_version, "submitted_at": now,
-                                           "approval_id": state.get("approval_id")})
+                                           "approval_id": state.get("approval_id"), "price_usd": price, "discount_pct": disc,
+                                           "registry_versions": self.reg.version_stamp()})
+            # the pilot's price at the registry price of the moment (booked, not paid): the revenue side of the PnL
+            self.tracer.step(node="order_revenue", order_id=r.get("order_id", fields["order_id"]), product_id=product.id,
+                             price_usd=price, discount_pct=disc, accepted=r.get("accepted", True), vnow=now,
+                             registry_versions=self.reg.version_stamp())
             memory.pipeline_put(s, order["person_id"], stage="pilot_ordered")
             self._world_stage(order["person_id"], "pilot_ordered", f"pilot:{order_key}:stage")
             self.enqueue({"id": f"pilot.submitted:{order_key}", "type": "pilot.submitted", "order_key": order_key,
@@ -716,6 +724,41 @@ class Engine:
             lines.append(f"Waiting on Groq: {held} step(s) held after the models failed; retried each tick (last: {str(last.get('why', ''))[:120]}).")
         lines.append(f"Model spend today: ${self.pi.spent_total(self.now()[:10]):.4f}; total ${self.pi.spent_total():.4f}.")
         return "\n".join(lines)
+
+    def cost_report(self) -> dict:
+        """Every model call Pi made (ok or failed), with totals by agent and by model."""
+        rows = [dict(zip(["at", "vday", "agent", "model", "ok", "tokens_in", "tokens_out", "cost_usd", "error"], r))
+                for r in self.pi.db.execute("SELECT at, vday, agent, spec, ok, tokens_in, tokens_out, cost_usd, error FROM model_calls ORDER BY at")]
+        def group(key):
+            out: dict = {}
+            for r in rows:
+                g = out.setdefault(r[key], {"calls": 0, "failed": 0, "tokens_in": 0, "tokens_out": 0, "cost_usd": 0.0})
+                g["calls"] += 1
+                g["failed"] += 0 if r["ok"] else 1
+                g["tokens_in"] += r["tokens_in"] or 0
+                g["tokens_out"] += r["tokens_out"] or 0
+                g["cost_usd"] = round(g["cost_usd"] + (r["cost_usd"] or 0), 6)
+            return out
+        return {"calls": rows, "by_agent": group("agent"), "by_model": group("model"),
+                "total": {"calls": len(rows), "failed": sum(0 if r["ok"] else 1 for r in rows),
+                          "tokens_in": sum(r["tokens_in"] or 0 for r in rows), "tokens_out": sum(r["tokens_out"] or 0 for r in rows),
+                          "cost_usd": round(sum(r["cost_usd"] or 0 for r in rows), 6)}}
+
+    def pnl(self) -> dict:
+        """Profit and loss for this run from real records only. Revenue: pilots ordered, at the registry
+        price when ordered (booked, not paid). Costs known: model spend. Unknown costs stay unknown."""
+        orders = [i.value for i in self.store.search(("orders",), limit=500) if i.value.get("order_id")]
+        rev = [{"order_id": o["order_id"], "product_id": o.get("product_id"), "status": o.get("status"),
+                "price_usd": o.get("price_usd"), "discount_pct": o.get("discount_pct")} for o in orders if o.get("status") != "rejected"]
+        known = [r["price_usd"] for r in rev if r["price_usd"] is not None]
+        unknown = [r["order_id"] for r in rev if r["price_usd"] is None]
+        revenue = round(sum(known), 2) if not unknown else None
+        model = self.cost_report()["total"]["cost_usd"]
+        return {"revenue_usd": revenue, "revenue_known_part_usd": round(sum(known), 2), "orders": rev,
+                "orders_without_price": unknown, "model_cost_usd": model, "delivery_cost_usd": None,
+                "net_before_delivery_usd": None if revenue is None else round(revenue - model, 2),
+                "notes": ["revenue is booked at the registry price when the pilot was ordered, not money received",
+                          "delivery cost (the harness's own model and compute) is not recorded here: unknown"]}
 
     def memory_version(self) -> int:
         """Grows by one with every event the agent finished (a cheap, monotonic memory version)."""
