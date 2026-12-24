@@ -14,6 +14,8 @@ from __future__ import annotations
 import json
 import sys
 
+from . import config  # noqa: F401  loads .env before any command reads the environment
+
 
 def main(argv: list[str]) -> int:
     cmd = argv[0] if argv else "help"
