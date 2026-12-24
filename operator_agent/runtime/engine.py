@@ -16,18 +16,12 @@ import threading
 import time
 from datetime import datetime, timedelta
 
-from langgraph.checkpoint.sqlite import SqliteSaver
-from langgraph.store.sqlite import SqliteStore
-from langgraph.types import Command
-
 from .. import __version__, memory
 from ..config import data_dir, registry_dir, shadow_mode
 from ..context.compaction import compact
 from ..executor.outbox import Outbox, run_once
-from ..graphs.step import Deps, build_graph, crash_point
 from ..observability.trace import Tracer
 from ..context.signals import STOP
-from ..pi import Pi
 from ..registry import Registry
 from ..world.harness import HarnessAdapter
 from .control import Control
@@ -52,22 +46,69 @@ class Engine:
     def __init__(self, world=None, model_mode: str | None = None, data=None):
         self.data = data or data_dir()
         db = str(self.data / "operator.db")
-        self.saver = SqliteSaver(sqlite3.connect(self.data / "checkpoints.db", check_same_thread=False))
-        self.store = SqliteStore(sqlite3.connect(db, check_same_thread=False, isolation_level=None))
-        self.store.setup()
+        # LangGraph is loaded on first use (see the saver/store/graph properties): importing it takes
+        # seconds, and the front door must answer describe/start_session/status long before that. A
+        # relay gives a new process only a few seconds to answer its first call.
+        self._db = db
+        self._saver = None
+        self._store = None
+        self._graph = None
+        self._deps = None
+        self._lazy_lock = threading.RLock()   # re-entered: graph opens saver and store
         self.outbox = Outbox(db)
         self.queue = Queue(db)
         self.control = Control(db)
-        self.pi = Pi(db, mode=model_mode)
+        self._pi = None
+        self._pi_mode = model_mode
         self.reg = Registry(registry_dir(), overrides_path=self.data / "registry_overrides.json")
         self.tracer = Tracer(str(self.data / "traces" / "steps.jsonl"))
-        self.graph = build_graph().compile(checkpointer=self.saver, store=self.store)
         self._world = world
-        self.deps = Deps(engine=self)
         self.busy = False
         self.recovering = self.queue.working_at_start() > 0   # status says "restarting" until those are done
         self.work_lock = threading.Lock()
         self.shadow = shadow_mode()
+
+    # ------------------------------------------------------------------ lazy LangGraph
+    @property
+    def pi(self):
+        with self._lazy_lock:
+            if self._pi is None:
+                from ..pi import Pi
+                self._pi = Pi(self._db, mode=self._pi_mode)
+        return self._pi
+
+    @property
+    def saver(self):
+        with self._lazy_lock:
+            if self._saver is None:
+                from langgraph.checkpoint.sqlite import SqliteSaver
+                self._saver = SqliteSaver(sqlite3.connect(self.data / "checkpoints.db", check_same_thread=False))
+        return self._saver
+
+    @property
+    def store(self):
+        with self._lazy_lock:
+            if self._store is None:
+                from langgraph.store.sqlite import SqliteStore
+                self._store = SqliteStore(sqlite3.connect(self._db, check_same_thread=False, isolation_level=None))
+                self._store.setup()
+        return self._store
+
+    @property
+    def graph(self):
+        with self._lazy_lock:
+            if self._graph is None:
+                from ..graphs.step import build_graph
+                self._graph = build_graph().compile(checkpointer=self.saver, store=self.store)
+        return self._graph
+
+    @property
+    def deps(self):
+        with self._lazy_lock:
+            if self._deps is None:
+                from ..graphs.step import Deps
+                self._deps = Deps(engine=self)
+        return self._deps
 
     # ------------------------------------------------------------------ world
     @property
@@ -184,6 +225,7 @@ class Engine:
 
             def do(k):
                 m = self.world.mail_send(to, subject_line, a["body"], k, meta)
+                from ..graphs.step import crash_point
                 crash_point("after_send", state["event"].get("type"))  # mail left, outbox not yet marked done
                 return m
             msg = self.run_once(f"{base}:send", "send_message", {"to": to, "body": a["body"], "meta": meta}, do, self.world.mail_find)
@@ -359,6 +401,7 @@ class Engine:
             return self._approval(ev)
         if t == "control.resume":
             self.control.set("kill", "0")
+            from langgraph.types import Command
             for it in self.store.search(("killed_threads",), limit=500):
                 snap = self.graph.get_state(self.cfg(it.key))
                 if any(task.interrupts for task in snap.tasks):
@@ -490,6 +533,7 @@ class Engine:
         if not any(task.interrupts for task in snap.tasks):
             self.tracer.step(node="approval_stale", approval_id=aid)
             return
+        from langgraph.types import Command
         self.graph.invoke(Command(resume=decision), self.cfg(thread), **self.run_kw())
         self._replay_pending(thread)
 
