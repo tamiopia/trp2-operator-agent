@@ -14,6 +14,8 @@ its node; after a crash resume with invoke(None), never with the input again.
 """
 from __future__ import annotations
 
+import re
+
 import os
 from dataclasses import dataclass
 from typing import Any, Optional, TypedDict
@@ -112,10 +114,43 @@ def _finish_action(e, state, action: dict) -> dict:
                 ("update-v1" if state.get("thread", "").startswith("pilot:") else "reply-v1")
             a["template_id"] = want if want in e.reg.templates else (a.get("template_id") or "reply-v1")
         person = memory.pipeline_get(e.store, a["to"]) if a.get("to") else {}
+        _price_from_registry(e, state, a, person)
         a["model_body"] = a.get("body", "")
         a["body"] = render(e.reg, a, person)
         a["registry_versions"] = e.reg.version_stamp()
     return a
+
+
+MONEY_IN_TEXT = re.compile(r"[$\u20ac\u00a3]\s?\d[\d,]*(?:\.\d+)?|\b\d[\d,]*(?:\.\d+)?\s?(?:usd|dollars|eur|euros|percent)\b|\b\d+(?:\.\d+)?\s?%", re.I)
+
+
+def _price_from_registry(e, state, a: dict, person: dict) -> None:
+    """Prices come from the registry only, rendered by code at send time. A price or percentage the model
+    wrote into the body may be stale (an old price from the thread), so sentences carrying one are taken
+    out and the registry's price line is added instead. A reply to a price question always carries it."""
+    from ..context.signals import PRICE_ASK
+    body = a.get("body") or ""
+    fixed = []
+    if MONEY_IN_TEXT.search(body):
+        parts = re.split(r"(?<=[.!?])\s+|\n+", body)
+        keep = [x for x in parts if not MONEY_IN_TEXT.search(x)]
+        a["body"] = " ".join(x.strip() for x in keep if x.strip())
+        a["include_price"] = True
+        fixed.append("removed a price the model wrote; the registry price is added instead")
+    ev = state.get("event") or {}
+    if a.get("kind") == "send_message" and ev.get("type") == "mail.reply" and PRICE_ASK.search(ev.get("text", "") or "") \
+            and not a.get("include_price"):
+        a["include_price"] = True
+        fixed.append("the prospect asked about price: the registry price is included")
+    if a.get("include_price") and a.get("product_id") not in e.reg.products:
+        pid = person.get("product_id")
+        if pid not in e.reg.products and len(e.reg.products) == 1:
+            pid = next(iter(e.reg.products))
+        if pid in e.reg.products:
+            a["product_id"] = pid
+            fixed.append(f"product set to {pid} for the price line")
+    if fixed:
+        _tr(e, state, "price_from_registry", fixes=fixed)
 
 
 def _log_model_fallback(e, state, res) -> None:
