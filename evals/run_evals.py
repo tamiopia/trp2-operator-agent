@@ -24,6 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from operator_agent import __version__  # noqa: E402
+from operator_agent import config  # noqa: E402,F401  loads .env so --mode auto passes GROQ_API_KEY on to the agent
 
 
 def main() -> int:
