@@ -5,9 +5,9 @@ All runs below are on Dec 23, 2026 (agent version 0.3.0), in the build environme
 clone** of this repo and of sim-hours-local (branch `claude/project-thread-aqg5fg`), following the
 README's morning steps.
 
-## 1. Unit and flow tests: 52 of 52 pass
+## 1. Unit and flow tests: 53 of 53 pass
 
-`python -m pytest -q` → `52 passed` (about 13 seconds).
+`python -m pytest -q` → `53 passed` (about 13 seconds).
 
 | File | What it checks |
 |---|---|
@@ -17,7 +17,7 @@ README's morning steps.
 | `test_pi.py` (6) | **real groq SDK code paths against a fake Groq server**: 120B with two 429s then success (backoff, cost logged, strict `json_schema` and `reasoning_effort` sent); 20B with the strict schema; 120B rejected → 20B answers; schema rejected → `json_object` mode; no key → offline; over budget → no live call |
 | `test_full_week_fixes.py` (9) | the Dec 24 full-week run: process id on every answer, repeats caught for all 6 event types, order after the owner's yes, follow-ups after the kill switch, digest (calls, day, open approvals), refused discount still answered, Android pilot refused in code, names and roles, no-session person lookup |
 | `test_contract_v1.py` (8) | operator contract v1: describe and start_session shapes and repeat, operator_token kept out of records and traces but found after a restart, relay key never opens a real world, deliver for all six Week 3 kinds (and an unknown one) with repeats, status states, stop shape and repeat with no world writes after, delivery.updated moves the pilot, world tools mapped from tools/list |
-| `test_groq_only.py` (5) | no offline brain at runtime; both Groq models down → nothing sent, step held, cause in status and digest, sent on the next tick; 120B → 20B move logged with its reason; an unasked discount removed from a mail and a pilot order, kept when asked; the agent won't start without GROQ_API_KEY |
+| `test_groq_only.py` (6) | no offline brain at runtime; both Groq models down → nothing sent, step held, cause in status and digest, sent on the next tick; 120B → 20B move logged with its reason; an unasked discount removed from a mail and a pilot order, kept when asked; the agent won't start without GROQ_API_KEY |
 | `test_sessions.py` (1) | one process, two sessions, two data folders; a restart finds the current one |
 
 `python -m operator_agent lint` → `lint: no problems` (13 rules, 2 products, 5 agents).
@@ -140,3 +140,12 @@ discount unless the prospect asked about price or a discount. The agent refuses 
 `GROQ_API_KEY`. Re-run here: `pytest` 52 of 52, `lint` no problems, 15 of 15 cases pass^3 on the test
 stand-in (`evals/results/0.5.0-fake-brain-2026-12-24.json`). Not run here (Groq is blocked in this
 sandbox): `pi-check` and the 15 cases on Groq.
+
+## Dec 24: model cost and PnL
+
+`python -m operator_agent cost` lists every model call Pi made (agent, model, tokens in and out,
+cost, failures) with totals by agent and by model. `python -m operator_agent pnl` gives the run's
+profit and loss from real records only: pilots ordered, at the registry price recorded when they
+were ordered (booked, not paid), minus model cost. The delivery harness's own cost is not recorded,
+so it shows as unknown. Each order now traces `order_revenue`, which the test bed's Cost & PnL view
+reads. `pytest` 53 of 53.

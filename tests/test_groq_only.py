@@ -106,3 +106,16 @@ def test_agent_will_not_start_without_a_groq_key(monkeypatch):
     monkeypatch.setenv("SIMHOURS_RELAY_MCP_URL", "http://127.0.0.1:9/relay/mcp")
     monkeypatch.setenv("SIMHOURS_RELAY_KEY", "k")
     assert relay_worker.main() == 2
+
+
+def test_cost_report_and_pnl_from_real_records():
+    e, w, fd = start()
+    fd.deliver(ev("r1", "mail.reply", "2026-12-28T13:00:00Z", person_id="ana", text="Let's start the pilot: rate limiting on our API.")); e.drain()
+    appr = [a for a in e.pending_approvals() if a["action"] == "submit_order"][0]["approval_id"]
+    fd.deliver(ev("d1", "approval.decided", "2026-12-28T15:00:00Z", approval_id=appr, decision="approve")); e.drain()
+    c = e.cost_report()
+    assert c["total"]["calls"] == len(c["calls"]) > 0 and set(c["by_agent"]) >= {"outreach", "conversation", "pilot"}
+    p = e.pnl()
+    assert p["revenue_usd"] == 900.0 and p["model_cost_usd"] == c["total"]["cost_usd"]
+    assert p["delivery_cost_usd"] is None and p["net_before_delivery_usd"] == round(900.0 - c["total"]["cost_usd"], 2)
+    assert trace(e, "order_revenue")[0]["price_usd"] == 900.0
