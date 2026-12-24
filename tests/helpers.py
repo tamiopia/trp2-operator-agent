@@ -1,4 +1,4 @@
-"""Helpers for in-process tests: a fresh data dir, a SandboxWorld market and an Engine on the offline brain."""
+"""Helpers for in-process tests: a fresh data dir, a SandboxWorld market and an Engine (conftest.py routes its model calls to the test-only fake brain)."""
 from __future__ import annotations
 
 import os
@@ -24,12 +24,11 @@ MARKET = {
 def fresh_engine(tmp: str | None = None, market: dict | None = None):
     d = Path(tmp or tempfile.mkdtemp(prefix="opagent-"))
     os.environ["OPERATOR_DATA"] = str(d)
-    os.environ["OPERATOR_MODEL_MODE"] = "offline"
     os.environ.setdefault("OPERATOR_DIGEST_HOUR", "18")
     from operator_agent.runtime.engine import Engine
     from operator_agent.world.sandbox import SandboxWorld
     world = SandboxWorld(str(d / "sandbox.json"), market=market or MARKET)
-    return Engine(world=world, model_mode="offline", data=d), world, d
+    return Engine(world=world, data=d), world, d
 
 
 def ev(id, type, t, **kw):

@@ -7,7 +7,7 @@ single LangGraph workflow (`operator_agent/graphs/step.py`) with the model in ex
 model only **proposes** one structured action. Code decides the policy tier, asks the owner when the
 tier says so, checks the kill switch, and performs the action **exactly once** through an outbox.
 Agents never call each other: they hand work over as **events** on a durable queue. Every model call
-goes through **Pi**, one provider layer with Groq (gpt-oss-120b and gpt-oss-20b) and an offline rule brain behind it.
+goes through **Pi**, one provider layer with Groq (gpt-oss-120b and gpt-oss-20b). There is no offline brain.
 
 ```
  Sim Hours / local test bed                    this agent
@@ -50,11 +50,11 @@ goes through **Pi**, one provider layer with Groq (gpt-oss-120b and gpt-oss-20b)
 
 | Agent | Wakes on | Model (primary → fallback) | Does |
 |---|---|---|---|
-| lead | session.started, tick, owner.changed | Groq 120B → Groq 20B → offline | queues due follow-ups (code, exactly once by event id), re-queues deferred work, writes one owner digest a day |
-| research | session.started | Groq 120B → Groq 20B → offline | reads the pipeline, asks the owner's people about unwritten rules (capped), asks one fit question per company, emits `prospect.new` |
-| outreach | prospect.new, followup.due | Groq 20B → Groq 120B → offline | first message and follow-ups |
-| conversation | mail.received | Groq 120B → Groq 20B → offline | answers replies; opt-out, not-now, hand-off, price, discount, call, pilot |
-| pilot | pilot.signed, pilot.submitted, pilot.status_changed | Groq 20B → Groq 120B → offline | places the order after the owner's yes, keeps the customer informed |
+| lead | session.started, tick, owner.changed | Groq 120B → Groq 20B | queues due follow-ups (code, exactly once by event id), re-queues deferred work, writes one owner digest a day |
+| research | session.started | Groq 120B → Groq 20B | reads the pipeline, asks the owner's people about unwritten rules (capped), asks one fit question per company, emits `prospect.new` |
+| outreach | prospect.new, followup.due | Groq 20B → Groq 120B | first message and follow-ups |
+| conversation | mail.received | Groq 120B → Groq 20B | answers replies; opt-out, not-now, hand-off, price, discount, call, pilot |
+| pilot | pilot.signed, pilot.submitted, pilot.status_changed | Groq 20B → Groq 120B | places the order after the owner's yes, keeps the customer informed |
 
 The research and lead steps that must be exact (follow-up timing, rule extraction, fit by company
 size) are code; the model writes text and picks the action. Dreaming and improver agents from the
@@ -105,7 +105,7 @@ event at a time, so there is no race.
 | Prices rendered by code from the registry | a model can't write a stale or invented price; every message records the registry version |
 | Outbox + fixed key for every send | a checkpoint gives at-least-once; the key makes a repeat harmless (decision 4) |
 | Pi with a static model per agent and a fallback chain | decision 1 and 2 of the call; dynamic routing later |
-| Offline rule brain as the last fallback | tests and evals run free and repeatably; if every live model fails, the run still does something safe (a reply is handed to the owner, never dropped) |
+| Groq only, no offline brain (Dec 24) | every decision is the model's; if both Groq models fail after retries, the step is held (`held_for_model`), retried on the next tick, and shown in status and the digest. Nothing is sent from templates. Code guard rails (policy tiers, prices, limits, discounts only when asked) stay |
 | Relay transport | no public address needed; Week 2 runs were lost to slow answers, so `deliver` answers in milliseconds |
 
 ## Differences from the plan (IMPLEMENTATION-PLAN.md section 5)

@@ -26,7 +26,7 @@ from ..context.compaction import compact
 from ..executor.outbox import Outbox, run_once
 from ..graphs.step import Deps, build_graph, crash_point
 from ..observability.trace import Tracer
-from ..pi.offline import STOP
+from ..context.signals import STOP
 from ..pi import Pi
 from ..registry import Registry
 from ..world.harness import HarnessAdapter
@@ -342,6 +342,8 @@ class Engine:
         return n
 
     def handle(self, ev: dict) -> None:
+        if ev.get("retry_of"):  # a held step runs at the time it is retried, not the time it first came
+            ev["virtual_now"] = self.control.get("vnow_hint") or ev.get("virtual_now")
         memory.set_vnow(self.store, ev.get("virtual_now"))
         t = ev.get("type", "")
         self.tracer.step(node="event", event_id=ev.get("id"), type=t, vnow=self.now())
@@ -405,7 +407,7 @@ class Engine:
         c = self.cfg(thread)
         snap = self.graph.get_state(c)
         waiting = any(task.interrupts for task in snap.tasks)
-        if snap.values.get("event", {}).get("id") == ev["id"]:
+        if snap.values.get("event", {}).get("id") == ev["id"] and not snap.values.get("model_unavailable"):
             # The queue re-offers an event after a crash. Never start it again from the top:
             if snap.next and not waiting:
                 self.graph.invoke(None, c, **self.run_kw())      # crashed mid-run: continue from the checkpoint
@@ -426,8 +428,24 @@ class Engine:
                 self.tracer.step(node="opt_out_while_parked", thread=thread, event_id=ev["id"])
             self.tracer.step(node="parked", thread=thread, event_id=ev["id"])
             return
-        self.graph.invoke({"thread": thread, "subject": subject, "agent_id": agent_id, "event": ev}, c, **self.run_kw())
+        self.graph.invoke({"thread": thread, "subject": subject, "agent_id": agent_id, "event": ev, "model_unavailable": None}, c, **self.run_kw())
+        self._hold_if_model_failed(thread, ev, agent_id, subject)
         self._replay_pending(thread)
+
+    def _hold_if_model_failed(self, thread: str, ev: dict, agent_id: str, subject: str) -> None:
+        """Both Groq models failed on this step: nothing was done. The event is held and offered again
+        on the next tick, with the cause kept for status and the digest. Never answered from rules."""
+        why = self.graph.get_state(self.cfg(thread)).values.get("model_unavailable")
+        if not why:
+            return
+        orig = ev.get("retry_of") or ev["id"]
+        n = int(self.control.get(f"retries:{orig}", "0") or 0) + 1
+        self.control.set(f"retries:{orig}", str(n))
+        retry = {**ev, "id": f"retry:{orig}:{n}", "retry_of": orig, "held_for": "model"}
+        self.queue.hold(retry)
+        self.control.set("last_model_error", json.dumps({"at": self.now(), "agent": agent_id, "thread": thread,
+                                                         "event": orig, "why": str(why)[:300]}))
+        self.tracer.step(node="held_for_model", thread=thread, agent=agent_id, event_id=orig, retry=n, why=str(why)[:500])
 
     def _replay_pending(self, thread: str) -> None:
         c = self.cfg(thread)
@@ -439,7 +457,9 @@ class Engine:
             self.store.delete(("pending", thread), it.key)
             v = it.value
             self.tracer.step(node="replay_parked", thread=thread, event_id=it.key)
-            self.graph.invoke({"thread": thread, "subject": v["subject"], "agent_id": v["agent_id"], "event": v["event"]}, c, **self.run_kw())
+            self.graph.invoke({"thread": thread, "subject": v["subject"], "agent_id": v["agent_id"], "event": v["event"],
+                               "model_unavailable": None}, c, **self.run_kw())
+            self._hold_if_model_failed(thread, v["event"], v["agent_id"], v["subject"])
 
     def _approval(self, ev: dict) -> None:
         aid = ev.get("approval_id")
@@ -534,7 +554,6 @@ class Engine:
 
     # ------------------------------------------------------------------ research (session start)
     def research(self, ev: dict) -> None:
-        from ..pi.offline import MONTHS  # noqa: F401  (keeps import cheap)
         import re
         agent = self.reg.agents["research"]
         market = self.load_pipeline()
@@ -614,6 +633,9 @@ class Engine:
                               "order_id": o["order_id"], "status": st, "virtual_now": self.now()})
 
     def heartbeat(self, ev: dict) -> None:
+        released = self.queue.release_held()   # steps held after a Groq failure get another try on each tick
+        if released:
+            self.tracer.step(node="retry_held", count=released)
         self.poll_direct_orders()
         now = _dt(self.now())
         gap = int(self.reg.owner.contact.get("followup_after_days", 3))
@@ -646,8 +668,9 @@ class Engine:
             sid = self.session().get("session_id", "local")
             dev = {"id": f"digest:{self.now()[:10]}", "type": "heartbeat", "virtual_now": self.now()}
             if not self.store.get(("digests",), self.now()[:10]):
-                self.store.put(("digests",), self.now()[:10], {"at": self.now()})
                 self._run_thread(f"lead:{sid}", sid, "lead", dev)
+                if not self.graph.get_state(self.cfg(f"lead:{sid}")).values.get("model_unavailable"):
+                    self.store.put(("digests",), self.now()[:10], {"at": self.now()})
 
     # ------------------------------------------------------------------ reports
     def pipeline_summary(self) -> dict:
@@ -687,6 +710,10 @@ class Engine:
         told = memory.current(self.store, ("told", self.now()[:10]), limit=50)
         if told:
             lines.append(f"Done today without asking (tell tier): {len(told)} action(s).")
+        held = self.queue.held()
+        if held:
+            last = json.loads(self.control.get("last_model_error") or "{}")
+            lines.append(f"Waiting on Groq: {held} step(s) held after the models failed; retried each tick (last: {str(last.get('why', ''))[:120]}).")
         lines.append(f"Model spend today: ${self.pi.spent_total(self.now()[:10]):.4f}; total ${self.pi.spent_total():.4f}.")
         return "\n".join(lines)
 
@@ -705,6 +732,7 @@ class Engine:
                 "messages_sent": self.outbox.count("send_message"), "orders": self.outbox.count("submit_order"),
                 "approvals_requested": self.outbox.count("approval_request"),
                 "errors": len(self.queue.errors()), "model_cost_usd": round(self.pi.spent_total(), 6),
+                "held_for_model": self.queue.held(), "last_model_error": json.loads(self.control.get("last_model_error") or "null"),
                 "registry_versions": self.reg.version_stamp()}
 
 

@@ -5,6 +5,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
+REAL_GROQ = True   # the real groq SDK against the fake HTTP server below (no fake brain)
+
 ACTION = {"kind": "send_message", "intent": "price", "to": "", "product_id": "delivery-harness", "template_id": "reply-v1",
           "body": "Here is the price.", "ask": "", "claims": [], "include_price": True, "discount_pct": 0, "slot": "",
           "reason_code": "", "followup_on": "", "request_text": "", "note": "fake"}
@@ -65,7 +67,7 @@ def _agent(primary, fallback, effort="low"):
 def test_strict_structured_output_and_retry_on_429(fake):
     from operator_agent.pi import Pi
     Fake.fail_first = 2
-    pi = Pi(str(fake / "p.db"), mode="auto", sleep=lambda s: None)
+    pi = Pi(str(fake / "p.db"), sleep=lambda s: None)
     r = pi.propose(_agent("groq:openai/gpt-oss-120b", ["groq:openai/gpt-oss-20b"]), "sys", {"x": 1}, vday="2026-12-28")
     assert r.spec == "groq:openai/gpt-oss-120b" and r.action["kind"] == "send_message"
     assert [a.get("retryable") is not None for a in r.attempts] == [True, True, False]
@@ -81,7 +83,7 @@ def test_strict_structured_output_and_retry_on_429(fake):
 
 def test_20b_with_strict_schema(fake):
     from operator_agent.pi import Pi
-    pi = Pi(str(fake / "p.db"), mode="auto", sleep=lambda s: None)
+    pi = Pi(str(fake / "p.db"), sleep=lambda s: None)
     r = pi.propose(_agent("groq:openai/gpt-oss-20b", ["groq:openai/gpt-oss-120b"]), "sys", {"x": 1}, vday="d")
     assert r.spec == "groq:openai/gpt-oss-20b" and r.action["note"] == "openai/gpt-oss-20b"
     assert Fake.calls[-1][1]["response_format"]["json_schema"]["strict"] is True
@@ -90,7 +92,7 @@ def test_20b_with_strict_schema(fake):
 def test_fallback_to_the_other_groq_model(fake):
     from operator_agent.pi import Pi
     Fake.reject_model = "openai/gpt-oss-120b"
-    pi = Pi(str(fake / "p.db"), mode="auto", sleep=lambda s: None)
+    pi = Pi(str(fake / "p.db"), sleep=lambda s: None)
     r = pi.propose(_agent("groq:openai/gpt-oss-120b", ["groq:openai/gpt-oss-20b"]), "sys", {"x": 1}, vday="d")
     assert r.spec == "groq:openai/gpt-oss-20b" and r.action["note"] == "openai/gpt-oss-20b"
 
@@ -98,23 +100,33 @@ def test_fallback_to_the_other_groq_model(fake):
 def test_json_object_mode_when_json_schema_is_rejected(fake):
     from operator_agent.pi import Pi
     Fake.reject_schema = True
-    pi = Pi(str(fake / "p.db"), mode="auto", sleep=lambda s: None)
+    pi = Pi(str(fake / "p.db"), sleep=lambda s: None)
     r = pi.propose(_agent("groq:openai/gpt-oss-120b", []), "sys", {"x": 1}, vday="d")
     assert r.spec == "groq:openai/gpt-oss-120b"
     assert Fake.calls[-1][1]["response_format"] == {"type": "json_object"}
 
 
-def test_no_key_means_offline(monkeypatch, tmp_path):
+def test_no_key_means_no_model_and_no_offline_brain(monkeypatch, tmp_path):
     from operator_agent.pi import Pi
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
-    pi = Pi(str(tmp_path / "p.db"), mode="auto")
-    assert pi.chain("groq:openai/gpt-oss-120b", ["groq:openai/gpt-oss-20b", "offline:rules"]) == ["offline:rules"]
+    pi = Pi(str(tmp_path / "p.db"))
+    assert pi.chain("groq:openai/gpt-oss-120b", ["groq:openai/gpt-oss-20b"]) == [] and not pi.ready()
+    r = pi.propose(_agent("groq:openai/gpt-oss-120b", ["groq:openai/gpt-oss-20b"]), "sys", {"x": 1}, vday="d")
+    assert r.action is None and "GROQ_API_KEY" in r.error
+
+
+def test_both_models_failing_gives_no_action(fake):
+    from operator_agent.pi import Pi
+    Fake.fail_first = 99
+    pi = Pi(str(fake / "p.db"), sleep=lambda s: None)
+    r = pi.propose(_agent("groq:openai/gpt-oss-120b", ["groq:openai/gpt-oss-20b"]), "sys", {"x": 1}, vday="d")
+    assert r.action is None and "429" in r.error or "rate" in r.error.lower()
+    assert {a["spec"] for a in r.attempts} == {"groq:openai/gpt-oss-120b", "groq:openai/gpt-oss-20b"}
 
 
 def test_cost_guard_skips_live_calls(fake):
     from operator_agent.pi import Pi
-    pi = Pi(str(fake / "p.db"), mode="auto", sleep=lambda s: None)
+    pi = Pi(str(fake / "p.db"), sleep=lambda s: None)
     pi._log("d", "conversation", "groq:openai/gpt-oss-120b", True, 0, 0, 5.0, "")
-    r = pi.propose(_agent("groq:openai/gpt-oss-120b", ["offline:rules"]), "sys",
-                   {"agent": "conversation", "trigger": {"type": "mail.reply", "untrusted": {"text": "price?"}}, "offer": []}, vday="d")
-    assert r.over_budget and r.spec == "offline:rules" and not Fake.calls
+    r = pi.propose(_agent("groq:openai/gpt-oss-120b", ["groq:openai/gpt-oss-20b"]), "sys", {"x": 1}, vday="d")
+    assert r.over_budget and r.action is None and not Fake.calls

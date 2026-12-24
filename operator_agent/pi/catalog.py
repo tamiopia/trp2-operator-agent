@@ -6,7 +6,6 @@ An unknown model still runs; its cost is logged as 0.
 PRICES = {
     "groq:openai/gpt-oss-120b": (0.33, 0.71),
     "groq:openai/gpt-oss-20b": (0.17, 0.36),
-    "offline:rules": (0.0, 0.0),
 }
 
 

@@ -5,7 +5,7 @@ goal: Every company in the pipeline judged for fit with sourced facts; the owner
 triggers: [session.started, research.needed]
 model:
   primary: groq:openai/gpt-oss-120b         # strong agent
-  fallback: [groq:openai/gpt-oss-20b, offline:rules]
+  fallback: [groq:openai/gpt-oss-20b]
   effort: low
   max_output_tokens: 4000        # includes gpt-oss reasoning tokens
   max_cost_usd_per_day: 1.0

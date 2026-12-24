@@ -5,7 +5,7 @@ goal: The owner's measure on track; every due follow-up queued once; one digest 
 triggers: [session.started, heartbeat, owner.changed]
 model:
   primary: groq:openai/gpt-oss-120b         # strong agent
-  fallback: [groq:openai/gpt-oss-20b, offline:rules]
+  fallback: [groq:openai/gpt-oss-20b]
   effort: low
   max_output_tokens: 4000        # includes gpt-oss reasoning tokens
   max_cost_usd_per_day: 1.5

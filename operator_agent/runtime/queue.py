@@ -37,6 +37,21 @@ class Queue:
         with self.lock:
             return self.db.execute("SELECT COUNT(*) FROM q WHERE state IN ('new','working')").fetchone()[0]
 
+    def hold(self, event: dict) -> bool:
+        """A step whose models failed: kept, and offered again when release_held() runs (next tick)."""
+        with self.lock:
+            cur = self.db.execute("INSERT OR IGNORE INTO q VALUES (?,?,?,?,?,?)",
+                                  (event["id"], json.dumps(event, default=str), "held", time.time(), event.get("virtual_now", ""), None))
+            return cur.rowcount == 1
+
+    def release_held(self) -> int:
+        with self.lock:
+            return self.db.execute("UPDATE q SET state='new', at=? WHERE state='held'", (time.time(),)).rowcount
+
+    def held(self) -> int:
+        with self.lock:
+            return self.db.execute("SELECT COUNT(*) FROM q WHERE state='held'").fetchone()[0]
+
     def in_flight(self, limit: int = 50) -> list[str]:
         with self.lock:
             cur = self.db.execute("SELECT id FROM q WHERE state IN ('new','working') ORDER BY at, rowid LIMIT ?", (limit,))

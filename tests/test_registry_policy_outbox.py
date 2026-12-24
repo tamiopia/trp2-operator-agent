@@ -17,7 +17,7 @@ def test_registries_load_and_lint_clean():
         assert e.reg.agents[a].model.primary == "groq:openai/gpt-oss-120b"
     for a in ("outreach", "pilot"):                                    # small agents: Groq 20B
         assert e.reg.agents[a].model.primary == "groq:openai/gpt-oss-20b"
-    assert all(s.startswith(("groq:", "offline:")) for a in e.reg.agents.values() for s in [a.model.primary, *a.model.fallback])
+    assert all(s.startswith("groq:") for a in e.reg.agents.values() for s in [a.model.primary, *a.model.fallback])
 
 
 def test_owner_change_is_a_new_version():

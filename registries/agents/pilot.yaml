@@ -5,7 +5,7 @@ goal: Every signed pilot inside the product's limits ordered exactly once after 
 triggers: [pilot.signed, pilot.submitted, pilot.status_changed]
 model:
   primary: groq:openai/gpt-oss-20b          # small agent
-  fallback: [groq:openai/gpt-oss-120b, offline:rules]
+  fallback: [groq:openai/gpt-oss-120b]
   effort: low
   max_output_tokens: 4000        # includes gpt-oss reasoning tokens
   max_cost_usd_per_day: 0.5
