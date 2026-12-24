@@ -187,3 +187,21 @@ The pilot agent (v2) now treats a delivery status of failed as a hand-off to the
 never told a failed build was delivered. Statuses built and failed come from the test bed's real
 delivery mode (`node operator.mjs --delivery factory`), where each pilot order goes to the Week 2 harness
 as a Factory v1 order. 60 of 60 tests pass; 15 of 15 cases pass 3 of 3 on the test stand-in.
+
+## Dec 24: hand-offs and the pilot path (agent 0.5.3)
+
+His live h6-pilot-happy run (factory delivery) scored 46: no order, one hand-off with no valid reason
+code, no pilot updates. The live model handed Hana's "let's start the pilot" reply to the owner with a
+reason code of its own wording instead of signalling the pilot, so the Week 2 harness was never reached.
+Now in graphs/step.py (code, not the model):
+
+- every hand-off carries one of the owner's reason codes; a model's own wording is mapped to the nearest
+  code, else unclear_intent (traced as `handoff_reason_fixed`);
+- a hand-off because the pilot is ready becomes signal_pilot on a reply, and a hand-off of a signed pilot
+  "for approval" becomes submit_order; both still pass the limits check (R8) and the order still waits
+  for the owner's yes (traced as `pilot_path_from_handoff`);
+- a pilot or order without a product gets the person's product.
+
+`FAKE_BRAIN_STYLE=live` makes the test stand-in repeat the live models' slips (ready pilot handed off,
+signed pilot handed off, price written into the body). With it, all 15 cases pass, as they do without
+it (3 of 3). 65 of 65 tests pass.

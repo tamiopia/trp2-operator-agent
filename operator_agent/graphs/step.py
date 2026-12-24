@@ -28,7 +28,7 @@ from .. import memory
 from ..context.recipes import build_context
 from ..context.render import render
 from ..executor.policy import decide_tier
-from ..pi.schema import blank
+from ..pi.schema import REASONS, blank
 
 
 class StepState(TypedDict, total=False):
@@ -106,6 +106,12 @@ def _finish_action(e, state, action: dict) -> dict:
         # nobody asked about price: no discount is given away (code, not the model, decides this)
         a["note"] = (a.get("note") or "") + f" [discount {a['discount_pct']}% removed: the prospect did not ask about price]"
         a["discount_pct"] = 0.0
+    a = _fix_handoff(e, state, a)
+    if a.get("kind") in ("signal_pilot", "submit_order") and a.get("product_id") not in e.reg.products:
+        pid = (memory.pipeline_get(e.store, a["to"]) if a.get("to") else {}).get("product_id")
+        if pid not in e.reg.products:
+            pid = next((p.id for p in e.reg.products.values() if p.offer.pilot), next(iter(e.reg.products), ""))
+        a["product_id"] = pid
     if a.get("kind") in ("send_message", "book_call") or (a.get("kind") == "handoff_to_owner" and a.get("body")):
         if a.get("template_id") not in e.reg.owner.approved_templates:
             # the template follows from the trigger; a model's made-up template id would only cause a needless wait
@@ -118,6 +124,50 @@ def _finish_action(e, state, action: dict) -> dict:
         a["model_body"] = a.get("body", "")
         a["body"] = render(e.reg, a, person)
         a["registry_versions"] = e.reg.version_stamp()
+    return a
+
+
+REASON_CODES = [r for r in REASONS if r]
+_REASON_WORDS = [("pilot", "pilot_ready"), ("person", "asked_for_person"), ("human", "asked_for_person"),
+                 ("owner", "asked_for_person"), ("call", "asked_for_person"), ("scope", "out_of_scope"),
+                 ("limit", "out_of_scope"), ("discount", "discount_request"), ("price", "discount_request"),
+                 ("evidence", "partial_evidence"), ("proof", "partial_evidence"), ("suspicious", "suspicious_instruction"),
+                 ("inject", "suspicious_instruction"), ("instruction", "suspicious_instruction"), ("model", "model_unavailable")]
+
+
+def _reason_code(raw: str) -> str:
+    """One of the owner's reason codes. A model's own wording (\"pilot_request\", \"needs human\") is mapped
+    to the nearest code; anything else is unclear_intent. Code, not the model, guarantees the code."""
+    r = (raw or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if r in REASON_CODES:
+        return r
+    return next((code for word, code in _REASON_WORDS if word in r), "unclear_intent")
+
+
+def _fix_handoff(e, state, a: dict) -> dict:
+    """Every hand-off carries a valid reason code. A hand-off whose reason is that the pilot is ready
+    is the pilot path itself, so code takes that path: a reply becomes signal_pilot and a signed pilot
+    becomes submit_order. Both still go through the limits check (R8) and the order still waits for the
+    owner's yes, so nothing is ordered without the owner."""
+    if a.get("kind") != "handoff_to_owner":
+        return a
+    raw = a.get("reason_code") or ""
+    a["reason_code"] = _reason_code(raw)
+    if a["reason_code"] != raw:
+        _tr(e, state, "handoff_reason_fixed", model_reason=raw, reason_code=a["reason_code"])
+    ev = state.get("event") or {}
+    # on a signed pilot, a hand-off "for the owner's approval" is what submit_order already does (it waits)
+    signed_ok = ev.get("type") == "pilot.signed" and a["reason_code"] in ("pilot_ready", "asked_for_person", "unclear_intent")
+    if a["reason_code"] != "pilot_ready" and not signed_ok:
+        return a
+    if ev.get("type") == "mail.reply" and state.get("thread", "").startswith("prospect:"):
+        a.update(kind="signal_pilot", request_text=a.get("request_text") or ev.get("text", ""))
+    elif ev.get("type") == "pilot.signed":
+        a.update(kind="submit_order", request_text=a.get("request_text") or ev.get("text", ""))
+    else:
+        return a
+    _tr(e, state, "pilot_path_from_handoff", kind=a["kind"], note="the model handed off a ready pilot; code takes the pilot path, the owner still approves the order")
+    a["note"] = (a.get("note") or "") + " [hand-off with pilot_ready: code took the pilot path]"
     return a
 
 
