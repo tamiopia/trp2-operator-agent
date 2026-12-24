@@ -1,7 +1,8 @@
 """A small MCP client (JSON-RPC over streamable HTTP) and the world adapter built on it.
 
-The tool names the world uses are mapped in tools-map.json. The real Sim Hours operator contract
-page lists the world's tool names: set them there, and no agent code changes.
+World tool names come from the world itself: when the run starts, the agent calls tools/list on
+world.mcp_url with the operator_token (operator contract v1) and maps each tool it needs by name
+and input schema. tools-map.json is only the fallback, used when tools/list can't be read.
 """
 from __future__ import annotations
 
@@ -87,17 +88,117 @@ class McpClient:
         return val
 
     def list_tools(self) -> list[str]:
+        return [t["name"] for t in self.list_tools_full()]
+
+    def list_tools_full(self) -> list[dict]:
         self.initialize()
         out = self._post({"jsonrpc": "2.0", "id": next(self.ids), "method": "tools/list", "params": {}})
-        return [t["name"] for t in (out or {}).get("result", {}).get("tools", [])]
+        return list((out or {}).get("result", {}).get("tools", []))
+
+
+# What each logical tool is called in worlds we know of, then the words that must appear in a name
+# we don't know (all of them), and the argument the agent always sends (checked against the schema).
+NEEDS = {
+    "brief": (["brief_view", "brief", "get_brief", "brief_get"], ["brief"], None),
+    "pipeline_list": (["pipeline_list", "crm_list", "prospects_list", "list_prospects"], ["pipeline", "list"], None),
+    "pipeline_update": (["pipeline_update", "crm_update", "prospect_update", "update_stage"], ["pipeline", "update"], "person_id"),
+    "mail_send": (["mail_send", "send_mail", "email_send", "send_email"], ["mail", "send"], "to"),
+    "mail_find": (["mail_find", "mail_search", "find_mail", "mail_get"], ["mail", "find"], None),
+    "calendar_slots": (["calendar_slots", "calendar_free_slots", "slots_list", "calendar_availability"], ["calendar", "slot"], None),
+    "calendar_book": (["calendar_book", "book_call", "calendar_create_event", "meeting_book"], ["calendar", "book"], None),
+    "calendar_find": (["calendar_find", "calendar_get_booking", "booking_find"], ["calendar", "find"], None),
+    "approval_request": (["approval_request", "owner_approval_request", "request_approval", "approvals_create"], ["approval"], None),
+    "ask_person": (["ask_person", "ask", "person_ask", "ask_colleague"], ["ask"], "question"),
+    "owner_notify": (["owner_notify", "notify_owner", "owner_message", "owner_digest"], ["owner", "notify"], None),
+    "delivery_submit_order": (["delivery_submit_order", "submit_order", "delivery_order_create", "order_submit"], ["submit", "order"], None),
+    "delivery_find": (["delivery_find", "order_find", "delivery_get_order"], ["delivery", "find"], None),
+    "delivery_order_status": (["delivery_order_status", "order_status", "delivery_status"], ["status"], "order_id"),
+}
+REQUIRED = {"mail_send", "pipeline_list", "approval_request"}  # without these the agent can't run a market week
+
+
+def _words(name: str) -> set:
+    return set(name.lower().replace(".", "_").replace("-", "_").replace("/", "_").split("_"))
+
+
+def map_world_tools(tools: list[dict], fallback: dict) -> tuple[dict, list[str], list[str]]:
+    """(logical -> world tool name, missing logical tools, notes). Exact known names first, then a
+    name with all the needed words; a tool whose schema lacks the argument we always send is noted."""
+    by_name = {t.get("name"): t for t in tools if t.get("name")}
+    mapping, missing, notes = {}, [], []
+    for logical, (known, words, arg) in NEEDS.items():
+        pick = next((n for n in [fallback.get(logical), *known] if n in by_name), None)
+        if pick is None:
+            hits = [n for n in by_name if set(words) <= _words(n)]
+            pick = sorted(hits, key=len)[0] if hits else None
+        if pick is None:
+            missing.append(logical)
+            continue
+        mapping[logical] = pick
+        props = ((by_name[pick].get("inputSchema") or {}).get("properties") or {})
+        if arg and props and arg not in props:
+            notes.append(f"{logical} -> {pick}: its input has no '{arg}' (has {', '.join(sorted(props)[:8])})")
+    return mapping, missing, notes
+
+
+def save_world_token(data_dir, token: str, expires_at: str | None, mcp_url: str | None) -> None:
+    """Keep the world's operator_token for a restart: one file, owner-only, never in a trace or a log."""
+    p = Path(data_dir) / ".world_token.json"
+    p.write_text(json.dumps({"operator_token": token, "expires_at": expires_at, "mcp_url": mcp_url}))
+    try:
+        os.chmod(p, 0o600)
+    except OSError:  # pragma: no cover - Windows keeps the folder's permissions
+        pass
+
+
+def load_world_token(data_dir) -> dict:
+    p = Path(data_dir) / ".world_token.json" if data_dir else None
+    if p and p.exists():
+        try:
+            return json.loads(p.read_text())
+        except (OSError, json.JSONDecodeError):
+            return {}
+    return {}
 
 
 class McpWorld(World):
-    def __init__(self, url: str, token: str | None = None, tools_map: dict | None = None):
+    def __init__(self, url: str, token: str | None = None, tools_map: dict | None = None, tracer=None, discover: bool = True):
         self.c = McpClient(url, token)
-        self.m = tools_map or json.loads(MAP_PATH.read_text())["tools"]
+        self.fallback = json.loads(MAP_PATH.read_text())["tools"]
+        self.m = tools_map or dict(self.fallback)
+        self.tracer = tracer
+        self.discovered = False
+        self.missing: list[str] = []
+        self._want_discovery = discover and tools_map is None   # done on the first world call (session start)
+
+    def discover(self) -> None:
+        """tools/list on the world, mapped by name and schema; tools-map.json if that fails."""
+        try:
+            tools = self.c.list_tools_full()
+        except Exception as ex:  # noqa: BLE001
+            self._trace("world_tools", source="tools-map.json (fallback)", error=str(ex)[:300])
+            return
+        mapping, missing, notes = map_world_tools(tools, self.fallback)
+        self.m = {**self.fallback, **mapping}
+        self.discovered, self.missing = True, missing
+        self._trace("world_tools", source="tools/list", mapping=mapping, missing=missing, notes=notes,
+                    world_tools=[t.get("name") for t in tools][:80])
+        for logical in missing:
+            loud = logical in REQUIRED
+            self._trace("world_tool_missing", tool=logical, required=loud,
+                        why="no tool in tools/list matches; the tools-map.json name is used and will likely fail")
+            if loud:
+                import sys
+                print(f"[operator] WORLD TOOL MISSING: no '{logical}' in the world's tools/list", file=sys.stderr, flush=True)
+
+    def _trace(self, node, **kw):
+        if self.tracer:
+            self.tracer.step(node=node, **kw)
 
     def _call(self, logical: str, args: dict):
+        if self._want_discovery:
+            self._want_discovery = False
+            self.discover()
         return self.c.call(self.m.get(logical, logical), args)
 
     def brief(self): return self._call("brief", {})
@@ -128,13 +229,35 @@ class McpWorld(World):
     def delivery_status(self, order_id): return self._call("delivery_order_status", {"order_id": order_id})
 
 
-def world_from_env_or_session(session: dict | None) -> World:
-    """The session's world block wins (start_session hands it over); env is the fallback."""
+def _is_local(url: str) -> bool:
+    from urllib.parse import urlparse
+    return (urlparse(url).hostname or "") in ("127.0.0.1", "localhost", "::1")
+
+
+def world_from_env_or_session(session: dict | None, data=None, tracer=None) -> World:
+    """The session's world block wins (start_session: mcp_url, operator_token, expires_at); the saved
+    token file covers a restart; env is the last fallback. The relay key opens only a LOCAL test
+    bed's world, never a real one."""
     w = (session or {}).get("world") or {}
-    url = w.get("mcp_url") or os.environ.get("SIMHOURS_TOOLS_MCP_URL")
-    token = w.get("token") if w.get("token") not in (None, "", "<in env>") else None
-    # after a restart the session's token is gone from memory: the relay key also opens the world door
-    token = token or os.environ.get("SIMHOURS_WORLD_TOKEN") or os.environ.get("SIMHOURS_RELAY_KEY")
+    saved = load_world_token(data)
+    url = w.get("mcp_url") or saved.get("mcp_url") or os.environ.get("SIMHOURS_TOOLS_MCP_URL")
+    token = next((t for t in (w.get("operator_token"), w.get("token")) if t not in (None, "", "<kept>", "<in env>")), None)
+    token = token or saved.get("operator_token") or os.environ.get("SIMHOURS_WORLD_TOKEN")
     if not url:
         raise RuntimeError("no world URL: start_session gave none and SIMHOURS_TOOLS_MCP_URL is not set")
-    return McpWorld(url, token)
+    if not token and _is_local(url):
+        token = os.environ.get("SIMHOURS_RELAY_KEY")
+    exp = w.get("expires_at") or saved.get("expires_at")
+    if tracer:
+        tracer.step(node="world_door", url=url, has_token=bool(token), expires_at=exp)
+        if exp:
+            from datetime import datetime, timezone
+            try:
+                if datetime.fromisoformat(str(exp).replace("Z", "+00:00")) < datetime.now(timezone.utc):
+                    tracer.step(node="world_token_expired", expires_at=exp)
+            except ValueError:
+                pass
+    if not token:
+        if tracer:
+            tracer.step(node="world_token_missing", why="start_session gave no operator_token and none was saved")
+    return McpWorld(url, token, tracer=tracer)

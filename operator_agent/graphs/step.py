@@ -214,6 +214,9 @@ def n_policy_check(state: StepState, runtime: Runtime[Deps]):
 def n_request_approval(state: StepState, runtime: Runtime[Deps]):
     """Side effect in its own node, BEFORE the interrupt node, with a fixed key."""
     e = runtime.context.engine
+    if e.control.killed():  # asking the owner is a world write too: none after a stop
+        runtime.store.put(("killed_threads",), state["thread"], {"at": memory.vnow(runtime.store)})
+        interrupt({"paused": "kill switch is on"})
     a = state["proposed"]
     key = f"{state['thread']}:{state.get('action_seq', 0)}:approval"
     item = e.approval_item(state, a)

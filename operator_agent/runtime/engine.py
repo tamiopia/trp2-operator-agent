@@ -44,6 +44,10 @@ def _iso(d: datetime) -> str:
     return d.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+class Stopped(RuntimeError):
+    """A world write was attempted after stop."""
+
+
 class Engine:
     def __init__(self, world=None, model_mode: str | None = None, data=None):
         self.data = data or data_dir()
@@ -61,6 +65,7 @@ class Engine:
         self._world = world
         self.deps = Deps(engine=self)
         self.busy = False
+        self.recovering = self.queue.working_at_start() > 0   # status says "restarting" until those are done
         self.work_lock = threading.Lock()
         self.shadow = shadow_mode()
 
@@ -70,7 +75,7 @@ class Engine:
         if self._world is None:
             from ..world.mcp import world_from_env_or_session
             sess = self.session()
-            self._world = world_from_env_or_session(sess)
+            self._world = world_from_env_or_session(sess, data=self.data, tracer=self.tracer)
         return self._world
 
     def session(self) -> dict:
@@ -78,11 +83,16 @@ class Engine:
         return json.loads(raw) if raw else {}
 
     def set_session(self, s: dict) -> None:
-        # the world token is kept in memory and in env only; the stored copy has it removed
+        # The world token (operator_token) never goes into the session record, the traces or the logs.
+        # It is kept in a file of its own in the data folder (owner-only permissions), so a restart
+        # can still call the world until expires_at.
         safe = json.loads(json.dumps(s))
-        if "world" in safe and "token" in safe["world"]:
-            os.environ["SIMHOURS_WORLD_TOKEN"] = str(safe["world"]["token"])
-            safe["world"]["token"] = "<in env>"
+        w = safe.get("world") or {}
+        tok = w.pop("operator_token", None) or w.pop("token", None)
+        if tok and tok != "<kept>":
+            from ..world.mcp import save_world_token
+            save_world_token(self.data, tok, w.get("expires_at"), w.get("mcp_url"))
+            w["operator_token"] = "<kept>"
         self.control.set("session", json.dumps(safe))
 
     # ------------------------------------------------------------------ helpers
@@ -96,6 +106,11 @@ class Engine:
         return memory.vnow(self.store)
 
     def run_once(self, key, kind, payload, do, find):
+        if self.control.killed() and not self.outbox.get(key):
+            # after a stop, nothing new is written to the world (contract: stop). The graph's kill gates
+            # pause runs before this; this is the last line, for any other path.
+            self.tracer.step(node="world_write_blocked", kind=kind, key=key, why="stopped")
+            raise Stopped(f"stopped: {kind} not sent")
         if self.shadow and kind in ("send_message", "book_call", "submit_order"):
             def do_shadow(k):  # dry run: logged, not sent
                 self.tracer.step(node="shadow", kind=kind, key=k, payload=payload)
@@ -313,6 +328,7 @@ class Engine:
                 with self.work_lock:
                     self.handle(ev)
                 self.queue.finish(ev["id"])
+                self.control.set("events_done", str(self.memory_version() + 1))
             except Exception as ex:  # noqa: BLE001 - one bad event must not stop the worker
                 import traceback
                 self.tracer.step(node="error", event_id=ev.get("id"), error=f"{type(ex).__name__}: {ex}",
@@ -321,6 +337,8 @@ class Engine:
             finally:
                 self.busy = False
             n += 1
+        if self.recovering and self.queue.size() == 0:
+            self.recovering = False
         return n
 
     def handle(self, ev: dict) -> None:
@@ -350,8 +368,14 @@ class Engine:
             return self.research(ev)
         if t == "heartbeat":
             return self.heartbeat(ev)
+        if t == "call.updated":
+            return self.call_updated(ev)
         if t == "mail.reply":
-            pid = ev.get("person_id") or ev.get("from")
+            pid = self.person_from_mail(ev)
+            if not pid:
+                self.tracer.step(node="unrouted", event_id=ev.get("id"), why="mail from someone not in the pipeline")
+                return
+            ev["person_id"] = pid
             self.ensure_person(pid)
             memory.remember(self.store, ("prospect", pid), {"kind": "reply", "text": ev.get("text", "")[:2000],
                                                              "message_id": ev.get("message_id")}, source=f"mail:{ev.get('message_id') or ev['id']}",
@@ -456,6 +480,47 @@ class Engine:
                                     stage=row.get("stage") or "new", email=p.get("email"))
         return market
 
+    def person_from_mail(self, ev: dict) -> str:
+        """Who wrote: the event's person id, else the sender's address matched to the pipeline."""
+        pid = ev.get("person_id")
+        if pid and not (isinstance(pid, str) and "@" in pid):
+            return pid
+        email = (ev.get("from_email") or (pid if isinstance(pid, str) else "") or "").lower()
+        if not email:
+            return ""
+        for attempt in (0, 1):
+            for r in memory.pipeline_all(self.store):
+                if (r.get("email") or "").lower() == email:
+                    return r["person_id"]
+            if attempt == 0:
+                try:
+                    self.load_pipeline()
+                except Exception:  # noqa: BLE001
+                    break
+        return ""
+
+    def call_updated(self, ev: dict) -> None:
+        """A booked call changed (held, cancelled, moved). Recorded; a cancelled call puts the person
+        back to replied so the conversation agent answers their next mail. Nothing is sent from here."""
+        bid = ev.get("booking_id") or ev.get("call_id") or ev.get("id")
+        pid = ev.get("person_id")
+        if not pid:
+            for r in self.outbox.rows():
+                if r["kind"] == "book_call" and bid and bid in (r["result"] or ""):
+                    pid = (json.loads(r["payload"] or "{}") or {}).get("to")
+        status = str(ev.get("status") or ev.get("state") or "").lower()
+        self.tracer.step(node="call_updated", booking_id=bid, person=pid, status=status)
+        if not pid:
+            return
+        memory.remember(self.store, ("work", pid), {"kind": "call_update", "booking": bid, "status": status},
+                        source=f"event:{ev['id']}", key=f"call:{ev['id']}")
+        if status in ("cancelled", "canceled", "declined", "no_show", "missed"):
+            memory.pipeline_put(self.store, pid, stage="replied", call_status=status)
+        elif status in ("held", "completed", "done", "happened"):
+            memory.pipeline_put(self.store, pid, call_status=status)
+        elif status:
+            memory.pipeline_put(self.store, pid, call_status=status)
+
     def ensure_person(self, pid: str) -> None:
         """An event about someone we have no card for (no session start seen, or a restart): load the
         pipeline once, so names, roles, companies and product limits are known before anyone is written to."""
@@ -529,7 +594,27 @@ class Engine:
         self.tracer.step(node="research_done", questions=asked)
 
     # ------------------------------------------------------------------ lead (heartbeat)
+    def poll_direct_orders(self) -> None:
+        """HARNESS_MODE=direct: the Week 2 harness has no delivery.updated push, so each tick asks it
+        for every open order's status and turns a change into the same event a push would give."""
+        if os.environ.get("HARNESS_MODE", "world") != "direct":
+            return
+        from ..world.harness import HarnessAdapter
+        for it in self.store.search(("orders",), limit=200):
+            o = it.value
+            if not o.get("order_id") or o.get("status") in ("delivered", "live", "failed", "rejected", "cancelled"):
+                continue
+            try:
+                st = HarnessAdapter(self.world, self.reg.products[o["product_id"]]).status(o["order_id"]).get("status")
+            except Exception as ex:  # noqa: BLE001
+                self.tracer.step(node="harness_status_error", order=o["order_id"], error=str(ex)[:200])
+                continue
+            if st and st != o.get("status"):
+                self.enqueue({"id": f"status-{o['order_id']}-{st}", "type": "pilot.status_changed", "kind": "delivery.updated",
+                              "order_id": o["order_id"], "status": st, "virtual_now": self.now()})
+
     def heartbeat(self, ev: dict) -> None:
+        self.poll_direct_orders()
         now = _dt(self.now())
         gap = int(self.reg.owner.contact.get("followup_after_days", 3))
         maxf = int(self.reg.owner.contact.get("max_followups", 2))
@@ -604,6 +689,15 @@ class Engine:
             lines.append(f"Done today without asking (tell tier): {len(told)} action(s).")
         lines.append(f"Model spend today: ${self.pi.spent_total(self.now()[:10]):.4f}; total ${self.pi.spent_total():.4f}.")
         return "\n".join(lines)
+
+    def memory_version(self) -> int:
+        """Grows by one with every event the agent finished (a cheap, monotonic memory version)."""
+        return int(self.control.get("events_done", "0") or 0)
+
+    def open_actions(self) -> int:
+        """Actions not finished yet: queued events, approvals waiting for the owner, parked events."""
+        parked = sum(len(self.store.search(("pending", i.key), limit=500)) for i in self.store.search(("killed_threads",), limit=500))
+        return self.queue.size() + len(self.pending_approvals()) + parked
 
     def status(self) -> dict:
         return {"ok": True, "version": __version__, "queued": self.queue.size(), "busy": self.busy, "killed": self.control.killed(),

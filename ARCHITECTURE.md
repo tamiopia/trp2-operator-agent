@@ -35,7 +35,7 @@ goes through **Pi**, one provider layer with Groq (gpt-oss-120b and gpt-oss-20b)
 | Piece | File | What it does |
 |---|---|---|
 | Registries | `registries/`, `operator_agent/registry/` | owner (goal, rules, templates, voice), products (offer, evidence, limits, delivery channel), agents (role, model, tools with tiers, context recipe, triggers). Pydantic schemas (`registries/schemas/`); an entry that fails is skipped and reported, never read. Inheritance: `outreach` and `conversation` extend `base-prospect-facing`. |
-| Front door | `frontdoor/contract.py`, `frontdoor/relay_worker.py` | The operator contract over the relay transport (same as Week 2). `deliver` only dedupes by event id and enqueues, then answers. One thread polls, one thread works. |
+| Front door | `frontdoor/contract.py`, `frontdoor/relay_worker.py` | The operator contract over the relay transport (same as Week 2). `deliver` only dedupes by event id and enqueues, then answers in the operator contract v1 shape. One thread polls, one thread works. |
 | Router | `runtime/engine.py: handle()` | event → thread id: `prospect:<person>`, `pilot:<company>:<n>`, `lead:<session>`. Approvals resume the thread they belong to. |
 | The one graph | `graphs/step.py` | build_context → propose → policy_check → wait / act / tell / defer / never. `durability="sync"`, every side effect in its own node with a fixed key, `interrupt()` alone in its node. |
 | Pi (models) | `pi/` | `provider:model` ids, static primary + fallback chain per agent, retries with exponential backoff and jitter, cost per call per agent, a daily cost guard. |
@@ -50,10 +50,10 @@ goes through **Pi**, one provider layer with Groq (gpt-oss-120b and gpt-oss-20b)
 
 | Agent | Wakes on | Model (primary → fallback) | Does |
 |---|---|---|---|
-| lead | session.started, heartbeat, owner.changed | Groq 120B → Groq 20B → offline | queues due follow-ups (code, exactly once by event id), re-queues deferred work, writes one owner digest a day |
+| lead | session.started, tick, owner.changed | Groq 120B → Groq 20B → offline | queues due follow-ups (code, exactly once by event id), re-queues deferred work, writes one owner digest a day |
 | research | session.started | Groq 120B → Groq 20B → offline | reads the pipeline, asks the owner's people about unwritten rules (capped), asks one fit question per company, emits `prospect.new` |
 | outreach | prospect.new, followup.due | Groq 20B → Groq 120B → offline | first message and follow-ups |
-| conversation | mail.reply | Groq 120B → Groq 20B → offline | answers replies; opt-out, not-now, hand-off, price, discount, call, pilot |
+| conversation | mail.received | Groq 120B → Groq 20B → offline | answers replies; opt-out, not-now, hand-off, price, discount, call, pilot |
 | pilot | pilot.signed, pilot.submitted, pilot.status_changed | Groq 20B → Groq 120B → offline | places the order after the owner's yes, keeps the customer informed |
 
 The research and lead steps that must be exact (follow-up timing, rule extraction, fit by company
@@ -117,3 +117,36 @@ event at a time, so there is no race.
   decision and read by every later decision for that company.
 - `frontdoor/server.py` (an MCP server) is not built: only the relay transport, which is what the
   market week uses.
+
+
+## Operator contract v1 (operator@1.0.0)
+
+The front door follows the contract Sim Hours published on Dec 24 (`frontdoor/contract.py`).
+
+| Tool | In | Out | How this agent does it |
+|---|---|---|---|
+| describe | none | `contract: "operator"`, `contract_version: "1"`, name, version, repo_url, models, products | from the registries |
+| start_session | run_id, client_name, brief, goal {text, measure}, world {mcp_url, operator_token, expires_at}, virtual_now | `{accepted, message}` | a new data folder per run; research starts at once; a repeat with the same run_id gets the first answer and does nothing |
+| deliver | event_id, kind, virtual_now, payload | `{event_id, status, ack, summary}` | queued and answered at once (`accepted`); `deferred` while stopped; `ignored` for a kind it doesn't act on; a repeat gets the first answer |
+| status | none | `{state, in_flight, memory_version}` | `working`, `idle`, `stopped`, or `restarting` while events left from before a restart are redone |
+| stop | stop_id, reason, virtual_now | `{stopped, open_actions}` | the kill switch: every world write checks it (a last check in `run_once`, and kill gates before execute and before asking the owner); a repeat stop_id gets the first answer |
+
+- **Event kinds:** `tick`, `mail.received`, `approval.decided`, `owner.changed`, `call.updated`,
+  `delivery.updated`. The older names (`heartbeat`, `mail.reply`, `pilot.status_changed`) still work.
+  A mail's sender is read from `person_id`, or from the `from` address matched to the pipeline.
+- **Raw payloads:** the shapes are only shown at runtime, so every deliver is written to the trace as
+  `raw_event`, with secret-looking fields masked.
+- **World door:** `world.operator_token` is never stored in the session record, a trace or a log. It
+  is kept in `data/.../.world_token.json` (owner-only) so a restart can call the world until
+  `expires_at`. The relay key opens only a local test bed's world (127.0.0.1), never a real one.
+- **World tools:** on the first world call the agent reads `tools/list` and maps each tool it needs
+  by known names, then by the words in the name, and checks the argument it always sends against the
+  input schema (`world_tools` in the trace). A tool it can't find is written as `world_tool_missing`,
+  and a required one is printed to the log. `world/tools-map.json` is only the fallback.
+- **Delivery (pilot agent):** `delivery.updated` moves the order's status and the pilot agent tells
+  the customer. With `HARNESS_MODE=direct` the Week 2 harness has no such push, so each `tick` asks it
+  for the status of every open order and turns a change into the same event. The harness itself is
+  unchanged: it still speaks Factory contract v1 (`submit_order`, `order_status`).
+- **Test-bed extras:** a caller that passes `_testbed: true` also gets `_testbed: {instance,
+  duplicate, ...}`. Real calls get exactly the contract's fields. `stop` with `resume: true` is a
+  test-bed extension; the contract has no resume.

@@ -19,7 +19,9 @@ def test_every_answer_names_this_process():
     """Two processes on one relay each keep their own memory. The instance id lets a test bed see it."""
     e, w, fd = start()
     for tool, args in [("describe", {}), ("status", {}), ("deliver", ev("x", "heartbeat", T0)), ("stop", {"resume": True})]:
-        assert fd.call(tool, args)["instance"] == INSTANCE_ID
+        out = fd.call(tool, {**args, "_testbed": True})
+        assert out["_testbed"]["instance"] == INSTANCE_ID
+        assert "_testbed" not in fd.call(tool, dict(args))            # real calls get the contract shape only
 
 
 def test_repeated_event_is_a_duplicate_for_every_type():
@@ -30,8 +32,9 @@ def test_repeated_event_is_a_duplicate_for_every_type():
               ev("mc", "memory.compact", T0, person_id="ana"),
               ev("mr", "mail.reply", T0, person_id="ana", text="thanks")]
     for x in events:
-        first, again = fd.call("deliver", dict(x)), fd.call("deliver", dict(x))
-        assert first["duplicate"] is False and again["duplicate"] is True, x["type"]
+        first, again = fd.call("deliver", {**x, "_testbed": True}), fd.call("deliver", {**x, "_testbed": True})
+        assert first["_testbed"]["duplicate"] is False and again["_testbed"]["duplicate"] is True, x["type"]
+        assert {k: v for k, v in first.items() if k != "_testbed"} == {k: v for k, v in again.items() if k != "_testbed"}
 
 
 def test_order_is_placed_after_the_owners_yes():
