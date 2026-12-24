@@ -212,7 +212,28 @@ class FakeBrainProvider:
 
     def complete(self, model, system, user, schema, max_tokens, effort):
         import json
-        return propose(json.loads(user)), 0, 0
+        import os
+        pack = json.loads(user)
+        a = propose(pack)
+        if os.environ.get("FAKE_BRAIN_STYLE") == "live":
+            a = live_like(pack, a)
+        return a, 0, 0
+
+
+def live_like(pack: dict, a: dict) -> dict:
+    """FAKE_BRAIN_STYLE=live: the slips the live Groq models made on Dec 24, so code's guards get tested.
+    - a ready pilot is handed to the owner with a made-up reason code instead of signal_pilot
+    - a signed pilot is handed to the owner "for approval" instead of submit_order
+    - a price answer writes the (possibly old) price into the body and leaves include_price off"""
+    trig = pack.get("trigger") or {}
+    a = dict(a)
+    if a.get("kind") == "signal_pilot":
+        a.update(kind="handoff_to_owner", reason_code="pilot_request", note="live-like: handed off a ready pilot")
+    elif a.get("kind") == "submit_order" and trig.get("type") == "pilot.signed":
+        a.update(kind="handoff_to_owner", reason_code="needs_owner_approval", note="live-like: handed off for approval")
+    elif a.get("kind") == "send_message" and a.get("include_price"):
+        a.update(include_price=False, body=(a.get("body") or "") + " The pilot is $900.")
+    return a
 
 
 def install() -> None:
