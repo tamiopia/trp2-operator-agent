@@ -95,7 +95,7 @@ class Owner(BaseModel):
 
 
 class ModelSpec(BaseModel):
-    primary: str = "offline:rules"
+    primary: str = "groq:openai/gpt-oss-20b"
     fallback: list[str] = Field(default_factory=list)
     effort: str = "low"
     max_output_tokens: int = 1200

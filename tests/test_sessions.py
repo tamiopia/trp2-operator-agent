@@ -4,7 +4,6 @@ import os
 
 def test_new_session_new_folder_and_restart_finds_it(tmp_path, monkeypatch):
     monkeypatch.setenv("OPERATOR_DATA", str(tmp_path))
-    monkeypatch.setenv("OPERATOR_MODEL_MODE", "offline")
     from operator_agent.frontdoor.contract import FrontDoor
     fd = FrontDoor()
     fd.start_session({"session_id": "run-1", "virtual_now": "2027-01-04T08:00:00Z"})

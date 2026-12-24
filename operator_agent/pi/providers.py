@@ -93,17 +93,3 @@ class GroqProvider:
         text = choice.message.content or ""
         u = resp.usage
         return _parse_json(text), int(getattr(u, "prompt_tokens", 0) or 0), int(getattr(u, "completion_tokens", 0) or 0)
-
-
-class OfflineProvider:
-    """The deterministic rule brain (pi/offline.py). Free and repeatable."""
-
-    name = "offline"
-
-    @staticmethod
-    def available() -> bool:
-        return True
-
-    def complete(self, model, system, user, schema, max_tokens, effort):
-        from .offline import propose
-        return propose(json.loads(user)), 0, 0

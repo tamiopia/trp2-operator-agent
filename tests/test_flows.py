@@ -1,4 +1,4 @@
-"""End-to-end flows in process, on the offline brain, against the SandboxWorld."""
+"""End-to-end flows in process, on the test-only fake brain, against the SandboxWorld."""
 from helpers import MARKET, ev, fresh_engine, sent_to
 
 from operator_agent import memory
@@ -150,7 +150,7 @@ def test_second_product_from_registry_only():
 
 def test_reply_with_unbacked_claim_goes_to_owner_not_dropped(monkeypatch):
     e, w, fd = start()
-    import operator_agent.pi.offline as off
+    import fake_brain as off
     real = off.propose
 
     def fake(pack):

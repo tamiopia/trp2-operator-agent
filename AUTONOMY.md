@@ -77,8 +77,7 @@ Evals `f2-double-send-restart` and `h2-followups-after-restart` kill the process
 ## Rolling out in steps
 
 - `OPERATOR_SHADOW=1`: everything runs, but sends, bookings and orders are written to the trace only.
-- `OPERATOR_MODEL_MODE=offline`: no model calls; the rule brain proposes. Good for checking plumbing.
-- Then `auto` with keys, on the local test bed, then the Sim Hours practice market, then the graded run.
+- Then Groq (the only model path), on the local test bed, then the Sim Hours practice market, then the graded run.
 
 ## How autonomy grows
 

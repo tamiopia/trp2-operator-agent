@@ -5,9 +5,9 @@ All runs below are on Dec 23, 2026 (agent version 0.3.0), in the build environme
 clone** of this repo and of sim-hours-local (branch `claude/project-thread-aqg5fg`), following the
 README's morning steps.
 
-## 1. Unit and flow tests: 46 of 46 pass
+## 1. Unit and flow tests: 52 of 52 pass
 
-`python -m pytest -q` → `46 passed` (about 13 seconds).
+`python -m pytest -q` → `52 passed` (about 13 seconds).
 
 | File | What it checks |
 |---|---|
@@ -17,6 +17,7 @@ README's morning steps.
 | `test_pi.py` (6) | **real groq SDK code paths against a fake Groq server**: 120B with two 429s then success (backoff, cost logged, strict `json_schema` and `reasoning_effort` sent); 20B with the strict schema; 120B rejected → 20B answers; schema rejected → `json_object` mode; no key → offline; over budget → no live call |
 | `test_full_week_fixes.py` (9) | the Dec 24 full-week run: process id on every answer, repeats caught for all 6 event types, order after the owner's yes, follow-ups after the kill switch, digest (calls, day, open approvals), refused discount still answered, Android pilot refused in code, names and roles, no-session person lookup |
 | `test_contract_v1.py` (8) | operator contract v1: describe and start_session shapes and repeat, operator_token kept out of records and traces but found after a restart, relay key never opens a real world, deliver for all six Week 3 kinds (and an unknown one) with repeats, status states, stop shape and repeat with no world writes after, delivery.updated moves the pilot, world tools mapped from tools/list |
+| `test_groq_only.py` (5) | no offline brain at runtime; both Groq models down → nothing sent, step held, cause in status and digest, sent on the next tick; 120B → 20B move logged with its reason; an unasked discount removed from a mail and a pilot order, kept when asked; the agent won't start without GROQ_API_KEY |
 | `test_sessions.py` (1) | one process, two sessions, two data folders; a restart finds the current one |
 
 `python -m operator_agent lint` → `lint: no problems` (13 rules, 2 products, 5 agents).
@@ -125,3 +126,17 @@ world writes after stop, world tools mapped from `tools/list`, and `delivery.upd
 `lint` no problems, 15 of 15 cases pass^3 offline (`evals/results/0.4.0-offline-2026-12-24.json`).
 Not checked here: the real world's tool names and payload fields; the first market-week run's
 `raw_event` and `world_tools` trace lines will show them.
+
+## Dec 24: Groq only, no offline brain (agent 0.5.0)
+
+Tamagn's live run worked on Groq ($0.0187 of model spend; Hana's pilot ordered once after approval),
+but two status mails came from the offline rule brain and the pilot order carried a 10% discount
+nobody asked for. Changed: the offline brain is gone from the runtime and from every agent's
+fallback chain (it lives on only as `tests/fake_brain.py`, a test double). When both Groq models fail
+after retries, nothing is done: the step is held, retried on the next tick, and the cause is in the
+trace (`model_unavailable`, `held_for_model`), in `status` (`held_for_model`, `last_model_error`) and
+in the digest. A move from 120B to 20B is logged with its reason (`model_fallback`). Code removes a
+discount unless the prospect asked about price or a discount. The agent refuses to start without
+`GROQ_API_KEY`. Re-run here: `pytest` 52 of 52, `lint` no problems, 15 of 15 cases pass^3 on the test
+stand-in (`evals/results/0.5.0-fake-brain-2026-12-24.json`). Not run here (Groq is blocked in this
+sandbox): `pi-check` and the 15 cases on Groq.

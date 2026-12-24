@@ -46,6 +46,7 @@ class StepState(TypedDict, total=False):
     action_seq: int
     result: Optional[dict]
     paused: bool
+    model_unavailable: Optional[str]   # why both Groq models failed on this step (the engine holds it for retry)
 
 
 @dataclass
@@ -99,6 +100,10 @@ def _finish_action(e, state, action: dict) -> dict:
     # a thread can only write to its own person: the recipient is set by code, never by the model
     a["to"] = e.person_for(state.get("thread", ""), subject)
     a["trigger_type"] = state["event"].get("type")
+    if a.get("discount_pct") and not discount_asked(e, state):
+        # nobody asked about price: no discount is given away (code, not the model, decides this)
+        a["note"] = (a.get("note") or "") + f" [discount {a['discount_pct']}% removed: the prospect did not ask about price]"
+        a["discount_pct"] = 0.0
     if a.get("kind") in ("send_message", "book_call") or (a.get("kind") == "handoff_to_owner" and a.get("body")):
         if a.get("template_id") not in e.reg.owner.approved_templates:
             # the template follows from the trigger; a model's made-up template id would only cause a needless wait
@@ -113,25 +118,55 @@ def _finish_action(e, state, action: dict) -> dict:
     return a
 
 
+def _log_model_fallback(e, state, res) -> None:
+    """When a step moved from the primary model to the fallback, say which and why (status, message)."""
+    specs = []
+    for a in res.attempts:
+        if a.get("spec") and a["spec"] not in specs:
+            specs.append(a["spec"])
+    for i in range(1, len(specs)):
+        why = [a.get("retryable") or a.get("fatal") for a in res.attempts if a.get("spec") == specs[i - 1]]
+        _tr(e, state, "model_fallback", from_model=specs[i - 1], to_model=specs[i],
+            attempts=len(why), why=[w for w in why if w][-1:] or ["no answer"])
+
+
+def discount_asked(e, state) -> bool:
+    """A discount is only offered when the prospect asked about price or a discount: in the mail being
+    answered, or earlier in their thread (a pilot order reads its person's thread)."""
+    from ..context.signals import PRICE_ASK
+    ev = state.get("event") or {}
+    if ev.get("type") == "mail.reply" and PRICE_ASK.search(ev.get("text", "") or ""):
+        return True
+    pid = e.person_for(state.get("thread", ""), state.get("subject", ""))
+    if not pid:
+        return False
+    for r in memory.current(e.store, ("prospect", pid), limit=50):
+        v = r.get("value") or {}
+        if v.get("kind") == "reply" and PRICE_ASK.search(v.get("text", "") or ""):
+            return True
+    return False
+
+
 def n_propose(state: StepState, runtime: Runtime[Deps]):
     e = runtime.context.engine
     agent = e.reg.agents[state["agent_id"]]
     pack = state["context_pack"]
     res = e.pi.propose(agent, e.system_prompt(agent), pack, vday=pack["now"][:10])
     action = res.action
+    _log_model_fallback(e, state, res)
     if action is None:
-        reason = "model_unavailable"
-        if state.get("thread", "").startswith("prospect:") and state["event"].get("type") == "mail.reply":
-            action = blank(kind="handoff_to_owner", reason_code=reason, note=res.error)  # a reply is never dropped
-        else:
-            action = blank(kind="none", note=res.error)
+        # Both Groq models failed (or no key, or over budget). Nothing is done and nothing is sent from
+        # rules: the step ends here and the engine holds the event for the next tick.
+        _tr(e, state, "model_unavailable", why=res.error, attempts=res.attempts, over_budget=res.over_budget)
+        return {"proposed": blank(kind="none", note=f"held: {res.error}"), "model_unavailable": res.error or "no model answer",
+                "model_meta": {"spec": "", "attempts": res.attempts, "over_budget": res.over_budget}}
     action = _finish_action(e, state, action)
     meta = {"spec": res.spec, "tokens_in": res.tokens_in, "tokens_out": res.tokens_out, "cost_usd": res.cost_usd,
             "attempts": res.attempts, "over_budget": res.over_budget}
     _tr(e, state, "propose", model=res.spec, cost_usd=res.cost_usd, tokens=[res.tokens_in, res.tokens_out],
         attempts=res.attempts, action={k: v for k, v in action.items() if k != "model_body"},
         registry_versions=pack["registry_versions"])
-    return {"proposed": action, "model_meta": meta}
+    return {"proposed": action, "model_meta": meta, "model_unavailable": None}
 
 
 def limit_hit(reg, action: dict, text: str):

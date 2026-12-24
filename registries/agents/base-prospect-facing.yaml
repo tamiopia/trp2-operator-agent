@@ -4,7 +4,7 @@ version: 1
 abstract: true
 model:
   primary: groq:openai/gpt-oss-20b          # small agents: the 20B Groq production model
-  fallback: [groq:openai/gpt-oss-120b, offline:rules]
+  fallback: [groq:openai/gpt-oss-120b]
   effort: low
   max_output_tokens: 4000        # includes gpt-oss reasoning tokens
   max_cost_usd_per_day: 2.0

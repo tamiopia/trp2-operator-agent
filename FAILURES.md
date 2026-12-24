@@ -29,11 +29,12 @@ Before and after for the test bed (offline brain, k=1, then k=3):
 
 ## Known weak, or not done
 
-- **Live models have not been run.** No API keys were available where this was built. Pi is tested
-  against a fake Groq server (real SDK code paths), and the offline rule brain drives every
-  eval. The first thing to do: `python -m operator_agent pi-check`, then the evals with `--mode auto`.
-- **pass^k with the offline brain** measures the plumbing (crashes, duplicates, ordering, timing),
-  not model variation: the brain gives the same answer every time.
+- **Live Groq runs are not in this repo's results.** The build sandbox can't reach Groq. Pi is tested
+  against a fake Groq server (real SDK code paths), and the sandbox evals ran on a test-only
+  stand-in (`tests/fake_brain.py`, `--fake-brain`). The first thing to do: `python -m operator_agent pi-check`,
+  then `python evals/run_evals.py --runs 3`.
+- **pass^k on the test stand-in** measures the plumbing (crashes, duplicates, ordering, timing), not
+  model variation; on Groq it measures both.
 - **The real operator world's tool names and the contract's exact shapes are not known.** They are
   mapped in `operator_agent/world/tools-map.json` and normalised in `frontdoor/contract.py`.
 - **Dreaming and improver agents** from the plan are not built.

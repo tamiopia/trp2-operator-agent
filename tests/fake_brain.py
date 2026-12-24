@@ -1,5 +1,6 @@
-"""The offline rule brain: a deterministic stand-in for a model, used for tests, evals without keys,
-and as the last fallback. It is general: it reads only the context pack (registries, the prospect's
+"""TEST ONLY. A deterministic stand-in for the Groq models, used by pytest and by the sandbox eval
+runner (tests/fake_brain_agent.py). It is not part of the agent: the runtime has no offline brain and
+every decision in a real run comes from Groq. It is general: it reads only the context pack (registries, the prospect's
 file, the trigger) and knows nothing about any particular client or world.
 
 It returns the same ActionOut shape a live model returns, and its output goes through exactly the
@@ -10,7 +11,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timedelta
 
-from .schema import blank
+from operator_agent.pi.schema import blank
 
 MONTHS = {m: i for i, m in enumerate(["january", "february", "march", "april", "may", "june", "july", "august",
                                        "september", "october", "november", "december"], 1)}
@@ -198,3 +199,23 @@ def propose(pack: dict) -> dict:
     return blank(kind="send_message", to=pid, product_id=product["product_id"], template_id="reply-v1",
                  body=f"Thanks for writing back. In short: {first_line}. In our graded run, {ev_claim[0].lower() + ev_claim[1:]}.",
                  ask="Would a 20-minute call next week help?", claims=[ev_id], intent="general reply", note="default reply")
+
+
+class FakeBrainProvider:
+    """Stands in for GroqProvider inside tests: same interface, answers from propose() above."""
+
+    name = "groq"
+
+    @staticmethod
+    def available() -> bool:
+        return True
+
+    def complete(self, model, system, user, schema, max_tokens, effort):
+        import json
+        return propose(json.loads(user)), 0, 0
+
+
+def install() -> None:
+    """Route every groq:* call to the fake brain (tests and the sandbox eval runner only)."""
+    from operator_agent.pi import runtime
+    runtime.PROVIDERS["groq"] = FakeBrainProvider

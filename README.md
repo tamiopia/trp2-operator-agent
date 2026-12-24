@@ -10,7 +10,8 @@ crashes and restarts.
   `registries/agents/`, run by one executor.
 - **Models:** through **Pi**, one provider layer, all on **Groq** (one key, `GROQ_API_KEY`):
   `openai/gpt-oss-120b` for lead, conversation and research, `openai/gpt-oss-20b` for outreach and
-  pilot. Each agent falls back to the other Groq model, then to an offline rule brain.
+  pilot. Each agent falls back to the other Groq model. There is no offline brain: when both fail,
+  the step is held and retried on the next tick, and nothing is sent from templates.
 - **Storage:** SQLite. `data/operator.db` (long-term memory, outbox, queue) and `data/checkpoints.db`
   (LangGraph checkpoints).
 - **Contract:** operator contract v1, operator@1.0.0 (`describe`, `start_session`, `deliver`, `status`, `stop`) over
@@ -19,8 +20,8 @@ crashes and restarts.
   `claude/project-thread-aqg5fg`): 15 cases, a grader on the market-week rubric rows, pass^k, and a
   swimlane run viewer.
 
-**Where it stands (Dec 24, 2026):** the front door follows operator contract v1 and every agent runs on Groq. 46 unit and flow tests pass; all 15 test-bed cases pass 3 of 3
-runs with the offline brain. Live Groq calls have **not** been run yet (no key where this was built).
+**Where it stands (Dec 24, 2026):** the front door follows operator contract v1 and every agent runs on Groq. 52 unit and flow tests pass; all 15 test-bed cases pass 3 of 3
+runs here on a test-only stand-in for Groq (no key in the build sandbox). Live Groq runs are yours to do (step 6).
 See [RESULTS.md](RESULTS.md) and [CLAIMS.md](CLAIMS.md).
 
 ## The required documents
@@ -63,15 +64,15 @@ cp .env.example .env                 # Windows: copy .env.example .env
 
 ```
 GROQ_API_KEY=gsk_...                 # from console.groq.com -> API keys
-OPERATOR_MODEL_MODE=auto             # auto: live models whose key is set, then the offline brain
 ```
 
-That is the only model key. Leave it empty to run everything on the offline brain (free, repeatable).
+That is the only model key, and it is required: every decision comes from Groq, and the agent
+refuses to start without it. If an older `.env` has `OPERATOR_MODEL_MODE=offline`, delete that line.
 
 ### 4. Check the agent
 
 ```bash
-python -m pytest -q                  # 46 tests: policy, outbox, flows, Pi, crash/restart, sessions
+python -m pytest -q                  # 52 tests: policy, outbox, flows, Pi, crash/restart, sessions
 python -m operator_agent lint        # the registries: schemas, rules, evidence, prices only in products
 python -m operator_agent pi-check    # one tiny live call per provider whose key is set
 ```
@@ -87,7 +88,7 @@ On the page, under **Your agent**, set:
 - Agent command: `python -m operator_agent run` (start node from a terminal where the agent's
   `.venv` is active, or give the full path, for example `../trp2-operator-agent/.venv/bin/python -m operator_agent run`)
 - Agent folder: `../trp2-operator-agent`
-- Model mode: `offline` first, then `auto`
+- Models: Groq (the only choice; the key comes from the agent's `.env`)
 - Runs (k): 3
 
 Then press **Run** on one case, or **Run all cases**. The page starts the agent for every run,
@@ -113,8 +114,7 @@ earlier run can keep polling: close its terminal, or end `python.exe` in Task Ma
 ### 6. Run the evals (pass^k) from the agent repo
 
 ```bash
-python evals/run_evals.py --sim ../sim-hours-local --runs 3                 # offline brain, about 3 minutes
-python evals/run_evals.py --sim ../sim-hours-local --runs 3 --mode auto     # your live models (costs money)
+python evals/run_evals.py --sim ../sim-hours-local --runs 3                 # all 15 cases on Groq (costs a little)
 python evals/run_evals.py --sim ../sim-hours-local --case f1-stale-price --runs 5
 ```
 
@@ -176,8 +176,7 @@ trp2-operator-agent/
 │   ├── graphs/step.py                 THE graph: build_context → propose → policy → approval/kill → execute
 │   ├── pi/                            the provider layer
 │   │   ├── runtime.py                 chain, retries with backoff and jitter, cost log, cost guard
-│   │   ├── providers.py               Groq (groq SDK, strict JSON schema), offline
-│   │   ├── offline.py                 the deterministic rule brain
+│   │   ├── providers.py               Groq (groq SDK, strict JSON schema)
 │   │   ├── schema.py                  the one action a model may return (strict JSON schema)
 │   │   └── catalog.py                 model prices per million tokens
 │   ├── executor/
@@ -199,7 +198,7 @@ trp2-operator-agent/
 ├── evals/
 │   ├── run_evals.py                   runs the test-bed cases k times → pass^k
 │   └── results/                       one JSON per eval run
-├── tests/                             pytest: policy, outbox, registry, flows, Pi, crash/restart, sessions
+├── tests/                             pytest (fake_brain.py: a test-only stand-in for Groq; never used at runtime)
 ├── traces/                            JSONL traces of a full local run (the graded sales week goes here too)
 └── memory/                            memory exports at the end of a run
 ```
@@ -224,7 +223,6 @@ Details: [ARCHITECTURE.md](ARCHITECTURE.md).
 | Variable | Default | Meaning |
 |---|---|---|
 | `GROQ_API_KEY` | | Groq, every agent (120B: lead, conversation, research; 20B: outreach, pilot) |
-| `OPERATOR_MODEL_MODE` | `auto` | `auto`, `offline` or `live` |
 | `SIMHOURS_RELAY_MCP_URL`, `SIMHOURS_RELAY_KEY` | | the relay the agent polls |
 | `SIMHOURS_TOOLS_MCP_URL` | | the world door, if `start_session` does not give one |
 | `HARNESS_MODE` | `world` | `world` (the world's delivery service) or `direct` |

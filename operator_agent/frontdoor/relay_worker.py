@@ -81,6 +81,14 @@ def main() -> int:
     if not url or not key:
         log("set SIMHOURS_RELAY_MCP_URL and SIMHOURS_RELAY_KEY (see .env.example)")
         return 2
+    mode = (os.environ.get("OPERATOR_MODEL_MODE") or "").lower()
+    if mode == "offline":
+        log("OPERATOR_MODEL_MODE=offline was removed: every decision comes from Groq. Remove that line from .env.")
+    from ..pi.runtime import PROVIDERS
+    if not any(cls.available() for cls in PROVIDERS.values()):
+        log("GROQ_API_KEY is not set. The agent makes every decision with Groq (gpt-oss-120b and gpt-oss-20b), "
+            "so it will not start without it. Put GROQ_API_KEY=gsk_... in .env and start it again.")
+        return 2
     fd = FrontDoor()
     probs = fd.engine.reg.errors
     if probs:

@@ -12,10 +12,10 @@ from dataclasses import dataclass, field
 from pydantic import ValidationError
 
 from .catalog import cost_usd
-from .providers import Fatal, GroqProvider, OfflineProvider, Retryable
+from .providers import Fatal, GroqProvider, Retryable
 from .schema import ActionOut, action_json_schema, blank
 
-PROVIDERS = {"groq": GroqProvider, "offline": OfflineProvider}
+PROVIDERS = {"groq": GroqProvider}   # every decision comes from Groq; there is no offline brain
 
 
 @dataclass
@@ -32,8 +32,8 @@ class PiResult:
 
 class Pi:
     def __init__(self, db_path: str, mode: str | None = None, sleep=time.sleep):
-        """mode: auto (default: live providers whose key is set, then offline), offline, live."""
-        self.mode = (mode or os.environ.get("OPERATOR_MODEL_MODE", "auto")).lower()
+        """Groq only. `mode` is kept for older callers and ignored: there is no offline mode."""
+        self.mode = "groq"
         self.db = sqlite3.connect(db_path, check_same_thread=False, isolation_level=None, timeout=30)
         self.db.execute("CREATE TABLE IF NOT EXISTS model_calls (at REAL, vday TEXT, agent TEXT, spec TEXT, ok INTEGER,"
                         " tokens_in INTEGER, tokens_out INTEGER, cost_usd REAL, error TEXT)")
@@ -45,22 +45,16 @@ class Pi:
 
     # ---- routing -------------------------------------------------------------
     def chain(self, primary: str, fallback: list[str]) -> list[str]:
-        specs = [primary, *fallback]
-        if self.mode == "offline":
-            return ["offline:rules"]
+        """The agent's models in order, keeping only providers that exist and have a key."""
         out = []
-        for s in specs:
-            prov = s.split(":", 1)[0]
-            cls = PROVIDERS.get(prov)
-            if cls is None:
-                continue
-            if prov == "offline" and self.mode == "live":
-                continue
-            if cls.available():
+        for s in [primary, *fallback]:
+            cls = PROVIDERS.get(s.split(":", 1)[0])
+            if cls is not None and cls.available() and s not in out:
                 out.append(s)
-        if not out and self.mode != "live":
-            out = ["offline:rules"]
         return out
+
+    def ready(self) -> bool:
+        return any(cls.available() for cls in PROVIDERS.values())
 
     def _client(self, prov: str):
         if prov not in self._clients:
@@ -90,13 +84,16 @@ class Pi:
         res = PiResult(action=None)
         if self.spent(agent.id, vday) >= m.max_cost_usd_per_day:
             res.over_budget = True
+            res.error = f"over the daily model budget (${m.max_cost_usd_per_day}) for {agent.id}"
+            return res
+        chain = self.chain(m.primary, m.fallback)
+        if not chain:
+            res.error = "no model available: GROQ_API_KEY is not set"
+            return res
         user = json.dumps(pack, default=str)
         schema = action_json_schema()
-        for spec in self.chain(m.primary, m.fallback):
+        for spec in chain:
             prov, model = spec.split(":", 1)
-            if res.over_budget and prov != "offline":
-                res.attempts.append({"spec": spec, "skipped": "over budget"})
-                continue
             client = self._client(prov)
             for attempt in range(1, self.max_attempts + 1):
                 try:
@@ -117,5 +114,6 @@ class Pi:
                     self._log(vday, agent.id, spec, False, 0, 0, 0.0, str(e))
                     res.attempts.append({"spec": spec, "attempt": attempt, "fatal": str(e)[:160]})
                 break  # next model in the chain
-        res.error = "every model in the chain failed"
+        last = next((a.get("retryable") or a.get("fatal") for a in reversed(res.attempts) if a.get("retryable") or a.get("fatal")), "")
+        res.error = f"every Groq model failed after retries ({last})"
         return res

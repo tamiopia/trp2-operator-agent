@@ -22,4 +22,4 @@ started yet.
 | The contract input/output shapes match Sim Hours | | **not checked**: inferred; the front door accepts the common shapes |
 | The Week 2 harness receives orders directly (`HARNESS_MODE=direct`) | adapter code; not exercised against the real harness | **not run** |
 | Evidence files exist | `lint` checks them when `EVIDENCE_ROOT` is set | **not run** here (the Week 2 repo was not checked out) |
-| pass^k numbers are meaningful | with the offline brain every run is the same, so k runs measure the plumbing (crashes, duplicates, ordering), not model variation | **caveat** |
+| pass^k numbers are meaningful | the sandbox runs used a test-only stand-in for Groq, so they measure the plumbing; pass^k on Groq is still to be run | **caveat** |

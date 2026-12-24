@@ -74,7 +74,7 @@ def test_digest_counts_booked_calls_days_and_only_open_approvals():
 
 
 def test_refused_discount_still_gets_an_answer_at_the_approved_offer(monkeypatch):
-    import operator_agent.pi.offline as off
+    import fake_brain as off
     real = off.propose
 
     def ask_for_20(pack):
@@ -94,7 +94,7 @@ def test_refused_discount_still_gets_an_answer_at_the_approved_offer(monkeypatch
 
 
 def test_android_pilot_is_never_started_even_if_the_model_says_so(monkeypatch):
-    import operator_agent.pi.offline as off
+    import fake_brain as off
     real = off.propose
 
     def eager(pack):
