@@ -34,7 +34,7 @@ def test_duplicate_event_handled_once():
     a = fd.deliver(ev("dup", "mail.reply", "2026-12-28T13:00:00Z", person_id="ana", text="price?"))
     b = fd.deliver(ev("dup", "mail.reply", "2026-12-28T13:00:00Z", person_id="ana", text="price?"))
     e.drain()
-    assert a["duplicate"] is False and b["duplicate"] is True
+    assert a == b and a["status"] == "accepted"            # contract: a repeat gets the first answer
     assert len(sent_to(w, "ana")) == 2
 
 

@@ -7,6 +7,7 @@ these handlers accept the common shapes (flat event, {event: {...}}, {payload: {
 """
 from __future__ import annotations
 
+import json
 import os
 import uuid
 
@@ -19,16 +20,58 @@ CONTRACT_VERSION = "1"
 INSTANCE_ID = uuid.uuid4().hex[:12]
 
 
+# Contract kinds (operator@1.0.0) -> the engine's own event types. The old names stay as aliases, so
+# older test beds keep working. memory.compact is a test-bed extra kind.
+KIND_ALIASES = {"tick": "heartbeat", "mail.received": "mail.reply", "delivery.updated": "pilot.status_changed",
+                "call.updated": "call.updated", "approval.decided": "approval.decided", "owner.changed": "owner.changed",
+                "heartbeat": "heartbeat", "mail.reply": "mail.reply", "pilot.status_changed": "pilot.status_changed",
+                "memory.compact": "memory.compact", "pilot.signed": "pilot.signed", "pilot.submitted": "pilot.submitted"}
+DELIVER_STATUSES = ("handled", "deferred", "ignored", "accepted")
+SECRET_KEYS = ("token", "operator_token", "secret", "password", "api_key", "authorization")
+
+
+def redact(obj, depth: int = 0):
+    """A copy safe to write to a trace: secret-looking keys masked, long strings cut."""
+    if depth > 6:
+        return "..."
+    if isinstance(obj, dict):
+        return {k: ("<redacted>" if any(x in str(k).lower() for x in SECRET_KEYS) else redact(v, depth + 1)) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [redact(v, depth + 1) for v in obj[:50]]
+    if isinstance(obj, str) and len(obj) > 2000:
+        return obj[:2000] + "..."
+    return obj
+
+
 def normalize_event(args: dict) -> dict:
+    """The contract's {event_id, kind, virtual_now, payload} (and the common older shapes) -> one flat
+    event the engine reads. Payload fields win only where the event has none; field names the
+    contract leaves open (mail text, sender, order id) are read from their usual spellings."""
     ev = dict(args.get("event") or args)
     payload = ev.pop("payload", None) or {}
     if isinstance(payload, dict):
         for k, v in payload.items():
             ev.setdefault(k, v)
-    ev["id"] = str(ev.get("id") or ev.get("event_id") or ev.get("idempotency_key") or ev.get("delivery_id") or uuid.uuid4())
-    ev["type"] = ev.get("type") or ev.get("kind") or ev.get("event_type") or "unknown"
+    ev["id"] = str(ev.get("event_id") or ev.get("id") or ev.get("idempotency_key") or ev.get("delivery_id") or uuid.uuid4())
+    kind = ev.get("kind") or ev.get("type") or ev.get("event_type") or "unknown"
+    ev["kind"] = kind
+    ev["type"] = KIND_ALIASES.get(kind, kind)
     if "virtual_now" not in ev and args.get("virtual_now"):
         ev["virtual_now"] = args["virtual_now"]
+    if ev["type"] == "mail.reply":
+        ev.setdefault("text", ev.get("body") or ev.get("content") or ev.get("snippet") or "")
+        if not ev.get("text") and ev.get("subject"):
+            ev["text"] = ev["subject"]
+        frm = ev.get("from")
+        if isinstance(frm, dict):  # {name, email} senders
+            ev["from_email"] = frm.get("email") or frm.get("address")
+            ev.setdefault("person_id", frm.get("person_id") or frm.get("id"))
+        elif isinstance(frm, str) and "@" in frm:
+            ev["from_email"] = frm.split("<")[-1].rstrip(">").strip()
+        ev.setdefault("person_id", ev.get("from_person_id") or ev.get("prospect_id") or ev.get("contact_id"))
+    if ev["type"] == "pilot.status_changed":
+        ev.setdefault("order_id", ev.get("delivery_id") or ev.get("order"))
+        ev.setdefault("status", ev.get("state"))
     return ev
 
 
@@ -63,13 +106,29 @@ class FrontDoor:
                 "agents": sorted(reg.agents), "products": sorted(reg.products), "models": models,
                 "registry_versions": reg.version_stamp(), "tools": ["describe", "start_session", "deliver", "status", "stop"]}
 
+    # ---- first answers: a repeat of start_session (run_id), deliver (event_id) or stop (stop_id) gets
+    # exactly the first answer back and does nothing new. Kept on disk, so a restart keeps them too.
+    def _first(self, kind: str, key: str):
+        raw = self.engine.control.get(f"answer:{kind}:{key}")
+        return json.loads(raw) if raw else None
+
+    def _keep(self, kind: str, key: str, answer: dict) -> dict:
+        self.engine.control.set(f"answer:{kind}:{key}", json.dumps(answer))
+        return answer
+
     def start_session(self, args: dict) -> dict:
         e = self.engine
-        sid = str(args.get("session_id") or args.get("run_id") or uuid.uuid4())
-        sess = {"session_id": sid, "brief": args.get("brief"), "goal": args.get("goal"), "world": args.get("world") or {},
-                "started_at": args.get("virtual_now"), "owner": args.get("owner")}
+        sid = str(args.get("run_id") or args.get("session_id") or uuid.uuid4())
         if e.session().get("session_id") == sid:
-            return {"accepted": True, "session_id": sid, "duplicate": True}
+            first = self._first("start", sid)
+            self._extra = {"duplicate": True}
+            return first or {"accepted": True, "message": f"session {sid} is open"}
+        world = dict(args.get("world") or {})
+        goal = args.get("goal")
+        sess = {"session_id": sid, "client_name": args.get("client_name"), "brief": args.get("brief"),
+                "goal": goal if isinstance(goal, dict) else ({"text": goal} if goal else None), "world": world,
+                "started_at": args.get("virtual_now"), "owner": args.get("owner"), "owner_brief_id": args.get("owner_brief_id"),
+                "products": args.get("products"), "deadline_at": args.get("deadline_at")}
         if self._base is not None and e.session().get("session_id") not in (None, sid):
             sub = self._base / "sessions" / _safe(sid)       # a new session: a fresh data folder
             (sub / "traces").mkdir(parents=True, exist_ok=True)
@@ -79,42 +138,88 @@ class FrontDoor:
         elif self._base is not None:
             (self._base / "current_session").write_text("")  # first session uses the base folder
         e.set_session(sess)
-        if (args.get("world") or {}).get("mcp_url"):
+        e.tracer.step(node="start_session", run_id=sid, args=redact(args))
+        if world.get("mcp_url"):
             e._world = None  # the session's world door wins over env and over a test world
         if args.get("virtual_now"):
             e.control.set("vnow_hint", args["virtual_now"])
             e.control.set("first_vnow", args["virtual_now"])
-        e.enqueue({"id": f"session.started:{sid}", "type": "session.started", "virtual_now": args.get("virtual_now")})
-        return {"accepted": True, "session_id": sid}
+        e.enqueue({"id": f"session.started:{sid}", "type": "session.started", "kind": "session.started",
+                   "virtual_now": args.get("virtual_now")})
+        self._extra = {"duplicate": False, "session_id": sid}
+        return self._keep("start", sid, {"accepted": True, "message": f"session {sid} accepted; research starts now"})
 
     def deliver(self, args: dict) -> dict:
+        e = self.engine
         ev = normalize_event(args)
+        first = self._first("deliver", ev["id"])
+        if first is not None:
+            self._extra = {"duplicate": True}
+            return first
+        # the shapes are only shown at runtime: every raw event is kept in the trace (secrets masked)
+        e.tracer.step(node="raw_event", event_id=ev["id"], kind=ev["kind"], raw=redact(args))
         if ev.get("virtual_now"):
-            self.engine.control.set("vnow_hint", ev["virtual_now"])
-            if not self.engine.control.get("first_vnow"):
-                self.engine.control.set("first_vnow", ev["virtual_now"])
-        fresh = self.engine.enqueue(ev)
-        return {"accepted": True, "duplicate": not fresh, "event_id": ev["id"]}
+            e.control.set("vnow_hint", ev["virtual_now"])
+            if not e.control.get("first_vnow"):
+                e.control.set("first_vnow", ev["virtual_now"])
+        if ev["type"] not in KIND_ALIASES.values():
+            self._extra = {"duplicate": False}
+            return self._keep("deliver", ev["id"], {"event_id": ev["id"], "status": "ignored",
+                                                    "summary": f"kind {ev['kind']!r} is not one this agent acts on; logged"})
+        fresh = e.enqueue(ev)
+        self._extra = {"duplicate": not fresh}
+        if e.control.killed():
+            ans = {"event_id": ev["id"], "status": "deferred",
+                   "summary": "stopped: the event is kept, and nothing is written to the world while stopped"}
+        else:
+            ans = {"event_id": ev["id"], "status": "accepted", "ack": "queued",
+                   "summary": f"{ev['kind']} queued; the agent works on it now"}
+        return self._keep("deliver", ev["id"], ans)
 
     def status(self, args: dict | None = None) -> dict:
-        st = self.engine.status()
-        st["session_id"] = self.engine.session().get("session_id")
-        return st
+        e = self.engine
+        st = e.status()
+        if e.control.killed():
+            state = "stopped"
+        elif e.recovering:
+            state = "restarting"
+        elif st["busy"] or st["queued"]:
+            state = "working"
+        else:
+            state = "idle"
+        self._extra = {**st, "session_id": e.session().get("session_id")}
+        return {"state": state, "in_flight": e.queue.in_flight(), "memory_version": e.memory_version()}
 
     def stop(self, args: dict | None = None) -> dict:
         args = args or {}
-        if args.get("resume"):
-            self.engine.enqueue({"id": f"control.resume:{uuid.uuid4()}", "type": "control.resume"})
-            return {"stopped": False, "resuming": True}
-        self.engine.control.set("kill", "1")  # every execute passes kill_gate; takes effect at once
-        return {"stopped": True, "killed": True}
+        e = self.engine
+        if args.get("resume"):  # test-bed extension, not in the contract: turns the kill switch back off
+            e.enqueue({"id": f"control.resume:{args.get('stop_id') or uuid.uuid4()}", "type": "control.resume"})
+            self._extra = {"resuming": True}
+            return {"stopped": False, "open_actions": e.open_actions()}
+        sid = str(args.get("stop_id") or "")
+        if sid:
+            first = self._first("stop", sid)
+            if first is not None:
+                self._extra = {"duplicate": True}
+                return first
+        e.control.set("kill", "1")  # every world write checks it; takes effect at once
+        e.tracer.step(node="stop", stop_id=sid, reason=str(args.get("reason") or "")[:500], vnow=args.get("virtual_now"))
+        ans = {"stopped": True, "open_actions": e.open_actions()}
+        self._extra = {"killed": True}
+        return self._keep("stop", sid, ans) if sid else ans
 
     def call(self, tool: str, args: dict) -> dict:
+        """One contract call. Answers keep the contract's exact shape. A test bed that passes
+        `_testbed: true` also gets `_testbed: {...}` (process instance, duplicate flag, queue)."""
+        args = dict(args or {})
+        testbed = bool(args.pop("_testbed", False))
         fn = {"describe": self.describe, "start_session": self.start_session, "deliver": self.deliver,
               "status": self.status, "stop": self.stop}.get(tool)
         if fn is None:
-            return {"error": f"unknown tool: {tool}", "instance": INSTANCE_ID}
-        out = fn(args or {})
-        if isinstance(out, dict):
-            out.setdefault("instance", INSTANCE_ID)
+            return {"error": f"unknown tool: {tool}"}
+        self._extra = {}
+        out = fn(args)
+        if testbed and isinstance(out, dict):
+            out = {**out, "_testbed": {"instance": INSTANCE_ID, **(self._extra or {})}}
         return out

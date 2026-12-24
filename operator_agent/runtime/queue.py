@@ -37,6 +37,16 @@ class Queue:
         with self.lock:
             return self.db.execute("SELECT COUNT(*) FROM q WHERE state IN ('new','working')").fetchone()[0]
 
+    def in_flight(self, limit: int = 50) -> list[str]:
+        with self.lock:
+            cur = self.db.execute("SELECT id FROM q WHERE state IN ('new','working') ORDER BY at, rowid LIMIT ?", (limit,))
+            return [r[0] for r in cur.fetchall()]
+
+    def working_at_start(self) -> int:
+        """Events that were being worked on when the process stopped (offered again on start)."""
+        with self.lock:
+            return self.db.execute("SELECT COUNT(*) FROM q WHERE state='working'").fetchone()[0]
+
     def errors(self) -> list[dict]:
         with self.lock:
             cur = self.db.execute("SELECT id, error FROM q WHERE state='error'")

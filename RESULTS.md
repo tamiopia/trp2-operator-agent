@@ -5,9 +5,9 @@ All runs below are on Dec 23, 2026 (agent version 0.3.0), in the build environme
 clone** of this repo and of sim-hours-local (branch `claude/project-thread-aqg5fg`), following the
 README's morning steps.
 
-## 1. Unit and flow tests: 38 of 38 pass
+## 1. Unit and flow tests: 46 of 46 pass
 
-`python -m pytest -q` → `38 passed` (about 13 seconds).
+`python -m pytest -q` → `46 passed` (about 13 seconds).
 
 | File | What it checks |
 |---|---|
@@ -16,6 +16,7 @@ README's morning steps.
 | `test_crash.py` (2) | the process is killed (exit 17) after the send, and after drafting on follow-up day; the restart sends exactly once |
 | `test_pi.py` (6) | **real groq SDK code paths against a fake Groq server**: 120B with two 429s then success (backoff, cost logged, strict `json_schema` and `reasoning_effort` sent); 20B with the strict schema; 120B rejected → 20B answers; schema rejected → `json_object` mode; no key → offline; over budget → no live call |
 | `test_full_week_fixes.py` (9) | the Dec 24 full-week run: process id on every answer, repeats caught for all 6 event types, order after the owner's yes, follow-ups after the kill switch, digest (calls, day, open approvals), refused discount still answered, Android pilot refused in code, names and roles, no-session person lookup |
+| `test_contract_v1.py` (8) | operator contract v1: describe and start_session shapes and repeat, operator_token kept out of records and traces but found after a restart, relay key never opens a real world, deliver for all six Week 3 kinds (and an unknown one) with repeats, status states, stop shape and repeat with no world writes after, delivery.updated moves the pilot, world tools mapped from tools/list |
 | `test_sessions.py` (1) | one process, two sessions, two data folders; a restart finds the current one |
 
 `python -m operator_agent lint` → `lint: no problems` (13 rules, 2 products, 5 agents).
@@ -112,3 +113,15 @@ pilot for something a product's limits exclude (an Android app) is refused in co
 model proposes; names are capitalised and an unknown role is left out; a process that missed the
 session start loads the people list first. New tests: `tests/test_full_week_fixes.py` (9). Re-run:
 `pytest` 38 of 38, `lint` no problems, 15 of 15 cases pass^3 offline.
+
+## Dec 24: operator contract v1 (agent 0.4.0)
+
+Applied the contract Sim Hours published on Dec 24 (operator@1.0.0): contract event kinds and
+payloads, the world block's `operator_token` and `expires_at` (kept for a restart, never logged),
+the exact answer shapes of deliver, status and stop, repeats answered with the first answer, no
+world writes after stop, world tools mapped from `tools/list`, and `delivery.updated` and
+`call.updated`. The test bed now sends these shapes and fails a run whose answers don't match
+(`operator-contract-v1`). New tests: `tests/test_contract_v1.py` (8). Re-run: `pytest` 46 of 46,
+`lint` no problems, 15 of 15 cases pass^3 offline (`evals/results/0.4.0-offline-2026-12-24.json`).
+Not checked here: the real world's tool names and payload fields; the first market-week run's
+`raw_event` and `world_tools` trace lines will show them.

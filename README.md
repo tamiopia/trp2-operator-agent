@@ -13,13 +13,13 @@ crashes and restarts.
   pilot. Each agent falls back to the other Groq model, then to an offline rule brain.
 - **Storage:** SQLite. `data/operator.db` (long-term memory, outbox, queue) and `data/checkpoints.db`
   (LangGraph checkpoints).
-- **Contract:** the operator contract (`describe`, `start_session`, `deliver`, `status`, `stop`) over
+- **Contract:** operator contract v1, operator@1.0.0 (`describe`, `start_session`, `deliver`, `status`, `stop`) over
   the Sim Hours relay.
 - **Test bed:** [sim-hours-local](https://github.com/tamiopia/sim-hours-local), operator mode (branch
   `claude/project-thread-aqg5fg`): 15 cases, a grader on the market-week rubric rows, pass^k, and a
   swimlane run viewer.
 
-**Where it stands (Dec 24, 2026):** every agent runs on Groq. 38 unit and flow tests pass; all 15 test-bed cases pass 3 of 3
+**Where it stands (Dec 24, 2026):** the front door follows operator contract v1 and every agent runs on Groq. 46 unit and flow tests pass; all 15 test-bed cases pass 3 of 3
 runs with the offline brain. Live Groq calls have **not** been run yet (no key where this was built).
 See [RESULTS.md](RESULTS.md) and [CLAIMS.md](CLAIMS.md).
 
@@ -71,7 +71,7 @@ That is the only model key. Leave it empty to run everything on the offline brai
 ### 4. Check the agent
 
 ```bash
-python -m pytest -q                  # 38 tests: policy, outbox, flows, Pi, crash/restart, sessions
+python -m pytest -q                  # 46 tests: policy, outbox, flows, Pi, crash/restart, sessions
 python -m operator_agent lint        # the registries: schemas, rules, evidence, prices only in products
 python -m operator_agent pi-check    # one tiny live call per provider whose key is set
 ```
