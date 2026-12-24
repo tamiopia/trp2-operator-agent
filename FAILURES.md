@@ -6,6 +6,8 @@ local test bed (sim-hours-local operator mode) and the pytest suite, on Dec 23, 
 
 ## Found and fixed
 
+- Dec 24, 0.5.1: Groq rejected many strict json_schema answers (400 "does not match the expected schema"), causing fallbacks and held steps. Fixed by repairing the rejected answer, one JSON object mode retry, and JSON object mode after two misses (RESULTS.md).
+
 | # | Failure | How it showed | Cost if shipped | Fix | Held by |
 |---|---|---|---|---|---|
 | 1 | Approving a refused discount re-wrapped the whole rendered message inside the template, so the "no" reply still carried the old discounted price | in-process slice: the refused reply waited again under R2 ("a price the registry does not have") | the customer never gets an answer after the owner says no | render from the model's own text (`model_body`), never from an already rendered body | `test_unapproved_discount_waits_and_company_gets_one_answer` |

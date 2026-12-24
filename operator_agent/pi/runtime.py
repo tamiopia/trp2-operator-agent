@@ -98,11 +98,16 @@ class Pi:
             for attempt in range(1, self.max_attempts + 1):
                 try:
                     raw, tin, tout = client.complete(model, system, user, schema, m.max_output_tokens, m.effort)
+                    pi_note = raw.pop("_pi", None) if isinstance(raw, dict) else None
                     action = ActionOut(**{**blank(), **raw}).model_dump()
                     cost = cost_usd(spec, tin, tout)
-                    self._log(vday, agent.id, spec, True, tin, tout, cost, "")
+                    self._log(vday, agent.id, spec, True, tin, tout, cost,
+                              ("repaired: " + json.dumps(pi_note)) if pi_note else "")
                     res.action, res.spec, res.tokens_in, res.tokens_out, res.cost_usd = action, spec, tin, tout, cost
-                    res.attempts.append({"spec": spec, "attempt": attempt, "ok": True})
+                    ok = {"spec": spec, "attempt": attempt, "ok": True}
+                    if pi_note:
+                        ok["answer"] = pi_note
+                    res.attempts.append(ok)
                     return res
                 except Retryable as e:
                     self._log(vday, agent.id, spec, False, 0, 0, 0.0, str(e))
