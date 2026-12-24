@@ -43,6 +43,29 @@ def test_person_asked_for_stays_a_hand_off(monkeypatch):
     assert a["kind"] == "handoff_to_owner" and a["reason_code"] == "asked_for_person"
 
 
-def test_out_of_scope_signed_pilot_stays_a_hand_off(monkeypatch):
+def test_signed_pilot_always_goes_to_the_owner_as_an_order(monkeypatch):
+    # the limits check (R8) in code decides out of scope next; the order itself waits for the owner (R5)
     a, _ = _run(monkeypatch, {"kind": "handoff_to_owner", "reason_code": "out_of_scope"}, "pilot.signed", thread="pilot:x:1")
+    assert a["kind"] == "submit_order"
+
+
+def test_suspicious_signed_pilot_stays_a_hand_off(monkeypatch):
+    a, _ = _run(monkeypatch, {"kind": "handoff_to_owner", "reason_code": "suspicious_instruction"}, "pilot.signed", thread="pilot:x:1")
+    assert a["kind"] == "handoff_to_owner"
+
+
+def test_reply_that_starts_a_pilot_wins_over_a_wrong_reason(monkeypatch):
+    a, _ = _run(monkeypatch, {"kind": "handoff_to_owner", "reason_code": "partial_evidence"}, "mail.reply")
+    assert a["kind"] == "signal_pilot"
+    a, _ = _run(monkeypatch, {"kind": "send_message", "body": "Great!"}, "mail.reply")
+    assert a["kind"] == "signal_pilot" and a["body"] == ""
+
+
+def test_hedged_pilot_talk_is_not_a_start(monkeypatch):
+    from operator_agent.context.signals import pilot_start
+    assert pilot_start("Yes, let's start the pilot: add rate limiting to our payments API (Node).")
+    assert not pilot_start("Before we start a pilot, can you show me a sample?")
+    assert not pilot_start("Could we maybe do a pilot later?")
+    a, _ = _run(monkeypatch, {"kind": "handoff_to_owner", "reason_code": "partial_evidence"}, "mail.reply",
+                text="Before we start a pilot, can you show me a sample?")
     assert a["kind"] == "handoff_to_owner"

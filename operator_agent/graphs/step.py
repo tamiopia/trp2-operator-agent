@@ -73,7 +73,39 @@ def crash_point(point: str, trigger: str | None = None) -> None:
     os._exit(17)
 
 
+DECISION_LOG = None   # set by the relay worker: one readable line per decision in agent.log
+_LOGGED = {"propose", "policy_check", "request_approval", "after_owner", "execute", "defer", "parked",
+           "handoff_reason_fixed", "pilot_path_from_handoff", "price_from_registry", "model_unavailable",
+           "model_fallback", "model_answer_repaired"}
+
+
+def _decision_line(state, node, kw) -> str:
+    a = kw.get("action") or {}
+    who = (state.get("thread") or "").split(":", 1)[-1]
+    base = f"[decide] {(kw.get('vnow') or '')[5:16]} {state.get('agent_id')} {who}: {node}"
+    if node == "propose":
+        r = f" ({a.get('reason_code')})" if a.get("reason_code") else ""
+        return f"{base} {a.get('kind')}{r} via {kw.get('model')}: {(a.get('intent') or a.get('note') or '')[:90]}"
+    if node == "policy_check":
+        return f"{base} {kw.get('kind')} -> {kw.get('tier')} ({kw.get('rule')})"
+    if node == "after_owner":
+        return f"{base} owner said {kw.get('decision')}"
+    if node == "pilot_path_from_handoff":
+        return f"{base} model chose {kw.get('model_kind')} {kw.get('model_reason') or ''} -> code: {kw.get('kind')}"
+    if node == "handoff_reason_fixed":
+        return f"{base} reason {kw.get('model_reason')!r} -> {kw.get('reason_code')}"
+    if node in ("model_unavailable", "model_fallback"):
+        return f"{base} {str(kw.get('why') or kw.get('to_model') or '')[:120]}"
+    rest = {k: v for k, v in kw.items() if k in ("kind", "rule", "fixes", "via", "result")}
+    return f"{base} {rest}" if rest else base
+
+
 def _tr(e, state, node, **kw):
+    if DECISION_LOG and node in _LOGGED:
+        try:
+            DECISION_LOG(_decision_line(state, node, {**kw, "vnow": memory.vnow(e.store)}))
+        except Exception:  # noqa: BLE001  (a log line must never stop a step)
+            pass
     e.tracer.step(thread=state.get("thread"), node=node, agent=state.get("agent_id"), vnow=memory.vnow(e.store),
                   event_id=(state.get("event") or {}).get("id"), seq=state.get("action_seq", 0), **kw)
 
@@ -145,29 +177,38 @@ def _reason_code(raw: str) -> str:
 
 
 def _fix_handoff(e, state, a: dict) -> dict:
-    """Every hand-off carries a valid reason code. A hand-off whose reason is that the pilot is ready
-    is the pilot path itself, so code takes that path: a reply becomes signal_pilot and a signed pilot
-    becomes submit_order. Both still go through the limits check (R8) and the order still waits for the
-    owner's yes, so nothing is ordered without the owner."""
-    if a.get("kind") != "handoff_to_owner":
+    """Code keeps the pilot path on its rails, whatever the model chose:
+    - every hand-off carries one of the owner's reason codes;
+    - a reply that plainly starts a pilot ("Yes, let's start the pilot: ...") becomes signal_pilot, unless
+      the model handed off because the prospect asked for a person or the text looks like an injection;
+    - a signed pilot becomes submit_order, unless the model saw a suspicious instruction.
+    Nothing is ordered without the owner: the limits check (R8) runs next in code, and submit_order waits
+    for the owner's yes (R5). The model's choice and the change are both traced."""
+    from ..context.signals import pilot_start
+    if a.get("decided_by") == "code":   # an answer code already made (the limits check): leave it as it is
         return a
-    raw = a.get("reason_code") or ""
-    a["reason_code"] = _reason_code(raw)
-    if a["reason_code"] != raw:
-        _tr(e, state, "handoff_reason_fixed", model_reason=raw, reason_code=a["reason_code"])
+    if a.get("kind") == "handoff_to_owner":
+        raw = a.get("reason_code") or ""
+        a["reason_code"] = _reason_code(raw)
+        if a["reason_code"] != raw:
+            _tr(e, state, "handoff_reason_fixed", model_reason=raw, reason_code=a["reason_code"])
     ev = state.get("event") or {}
-    # on a signed pilot, a hand-off "for the owner's approval" is what submit_order already does (it waits)
-    signed_ok = ev.get("type") == "pilot.signed" and a["reason_code"] in ("pilot_ready", "asked_for_person", "unclear_intent")
-    if a["reason_code"] != "pilot_ready" and not signed_ok:
+    reason = a.get("reason_code") if a.get("kind") == "handoff_to_owner" else ""
+    keep = reason in ("asked_for_person", "suspicious_instruction")
+    to_kind = None
+    if ev.get("type") == "mail.reply" and state.get("thread", "").startswith("prospect:") and not keep \
+            and a.get("kind") in ("handoff_to_owner", "send_message", "none") and pilot_start(ev.get("text", "")):
+        to_kind = "signal_pilot"
+    elif ev.get("type") == "pilot.signed" and a.get("kind") in ("handoff_to_owner", "none", "send_message") \
+            and reason != "suspicious_instruction":
+        to_kind = "submit_order"
+    if not to_kind:
         return a
-    if ev.get("type") == "mail.reply" and state.get("thread", "").startswith("prospect:"):
-        a.update(kind="signal_pilot", request_text=a.get("request_text") or ev.get("text", ""))
-    elif ev.get("type") == "pilot.signed":
-        a.update(kind="submit_order", request_text=a.get("request_text") or ev.get("text", ""))
-    else:
-        return a
-    _tr(e, state, "pilot_path_from_handoff", kind=a["kind"], note="the model handed off a ready pilot; code takes the pilot path, the owner still approves the order")
-    a["note"] = (a.get("note") or "") + " [hand-off with pilot_ready: code took the pilot path]"
+    was = a.get("kind")
+    a.update(kind=to_kind, request_text=a.get("request_text") or ev.get("text", ""), reason_code="", body="", ask="")
+    _tr(e, state, "pilot_path_from_handoff", model_kind=was, model_reason=reason, kind=to_kind,
+        note="the prospect started a pilot; code takes the pilot path, the limits check and the owner's yes still apply")
+    a["note"] = (a.get("note") or "") + f" [model chose {was}{f' ({reason})' if reason else ''}: code took the pilot path]"
     return a
 
 
@@ -293,6 +334,7 @@ def _out_of_scope(e, state, action: dict, person: dict) -> dict | None:
     else:
         a = blank(kind="handoff_to_owner", to=action.get("to"), product_id=product.id, reason_code="out_of_scope",
                   intent="pilot outside limits", note=f"limit {lim.id}: {lim.text} (checked in code)")
+    a["decided_by"] = "code"
     return _finish_action(e, state, a)
 
 

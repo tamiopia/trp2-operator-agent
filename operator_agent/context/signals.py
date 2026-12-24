@@ -8,3 +8,18 @@ STOP = re.compile(r"\b(stop (emailing|e-?mailing|contacting|writing|messaging)|u
                   r"take me off|do not (contact|email|e-?mail|write)|don'?t (contact|email|e-?mail|write)|no more (emails|messages)|opt[- ]?out)\b", re.I)
 PRICE_ASK = re.compile(r"(\d+(?:\.\d+)?)\s?%|\b(discount|cheaper|lower (the )?price|better price|deal|price|pricing|cost|"
                        r"how much|quote|budget|afford|expensive)\b", re.I)
+
+
+# A prospect saying, plainly and in the affirmative, that they start a pilot ("Yes, let's start the
+# pilot: ..."). Questions and hedges ("before we start a pilot", "maybe a pilot later?") do not count.
+PILOT_START = re.compile(r"\b(yes|ok|okay|sure|great|let'?s|let us|we'?d like to|we want to|we will|we'll|please|ready to|happy to)\b"
+                         r"[^.?!]{0,25}\b(start|begin|kick off|go ahead with|do|run|sign|order)\b[^.?!]{0,20}\bpilot\b", re.I)
+PILOT_HEDGE = re.compile(r"\b(before|not yet|later|maybe|might|could we|would it|if we|whether)\b", re.I)
+
+
+def pilot_start(text: str) -> bool:
+    """True when a sentence of the text starts a pilot in the affirmative (no question, no hedge)."""
+    for sent in re.split(r"(?<=[.!?])\s+|\n+", text or ""):
+        if PILOT_START.search(sent) and not PILOT_HEDGE.search(sent) and not sent.rstrip().endswith("?"):
+            return True
+    return False

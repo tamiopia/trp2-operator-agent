@@ -228,9 +228,10 @@ def live_like(pack: dict, a: dict) -> dict:
     trig = pack.get("trigger") or {}
     a = dict(a)
     if a.get("kind") == "signal_pilot":
-        a.update(kind="handoff_to_owner", reason_code="pilot_request", note="live-like: handed off a ready pilot")
+        a.update(kind="handoff_to_owner", reason_code="partial_evidence", body="Thanks, I have passed this to Tamagn.",
+                 note="live-like: handed off a ready pilot with a valid but wrong reason")
     elif a.get("kind") == "submit_order" and trig.get("type") == "pilot.signed":
-        a.update(kind="handoff_to_owner", reason_code="needs_owner_approval", note="live-like: handed off for approval")
+        a.update(kind="handoff_to_owner", reason_code="out_of_scope", note="live-like: handed off a signed pilot inside the limits")
     elif a.get("kind") == "send_message" and a.get("include_price"):
         a.update(include_price=False, body=(a.get("body") or "") + " The pilot is $900.")
     return a
