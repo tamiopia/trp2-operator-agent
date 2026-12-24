@@ -13,13 +13,22 @@ class Tracer:
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         self.path = path
         self.lock = threading.Lock()
+        self.run_path = None   # runs/<session_id>/steps.jsonl: the same lines, one file per Sim Hours run
+
+    def set_run(self, run_dir) -> None:
+        os.makedirs(run_dir, exist_ok=True)
+        self.run_path = os.path.join(str(run_dir), "steps.jsonl")
 
     def step(self, **fields) -> None:
         fields.setdefault("wall", time.time())
         fields["pid"] = os.getpid()
         line = json.dumps(fields, default=str)
-        with self.lock, open(self.path, "a") as f:
-            f.write(line + "\n")
+        with self.lock:
+            with open(self.path, "a") as f:
+                f.write(line + "\n")
+            if self.run_path:
+                with open(self.run_path, "a") as f:
+                    f.write(line + "\n")
 
     def read(self) -> list[dict]:
         if not os.path.exists(self.path):

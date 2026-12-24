@@ -7,6 +7,8 @@
   python -m operator_agent cost           every model call (agent, model, tokens, cost), totals by agent and by model
   python -m operator_agent pnl            profit and loss for the run: pilots booked at registry prices minus model cost
   python -m operator_agent why <person>   one prospect's decision timeline from the traces
+  python -m operator_agent report [session_id]   run-report.md for a Sim Hours run (default: the latest); every
+                                          step of the run is in OPERATOR_DATA/runs/<session_id>/steps.jsonl
   python -m operator_agent digest         today's owner digest
   python -m operator_agent export-memory <dir>   write the long-term memory to JSON (memory/ exports)
   python -m operator_agent schemas        write JSON Schemas of the registries to registries/schemas/
@@ -60,6 +62,20 @@ def main(argv: list[str]) -> int:
                 ok = False
                 print(f"{name}:{model}: FAILED {type(ex).__name__}: {ex}")
         return 0 if ok else 1
+    if cmd == "report":
+        from .config import data_dir
+        from .observability.report import write_report
+        runs = data_dir() / "runs"
+        dirs = sorted(runs.iterdir(), key=lambda p: p.stat().st_mtime) if runs.exists() else []
+        if len(argv) > 1:
+            dirs = [d for d in dirs if d.name == argv[1] or d.name.startswith(argv[1])]
+        if not dirs:
+            print(f"no run folder in {runs}" + (f" for {argv[1]}" if len(argv) > 1 else ""))
+            return 1
+        d = dirs[-1]
+        print(write_report(d, d.name))
+        print(f"(written to {d / 'run-report.md'})")
+        return 0
     from .config import data_dir
     from .runtime.engine import Engine
     base = data_dir()   # the current session's folder, as the running agent uses it

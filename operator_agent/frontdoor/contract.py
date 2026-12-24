@@ -97,6 +97,13 @@ class FrontDoor:
         else:
             self._base = None
         self.engine = engine
+        sid = (engine.session() or {}).get("session_id")
+        if sid:
+            engine.tracer.set_run(self.run_dir(sid))   # a restart keeps writing to the same run folder
+
+    def run_dir(self, sid: str):
+        """OPERATOR_DATA/runs/<session_id>/: every step of one Sim Hours run, and its run-report.md."""
+        return (self._base or self.engine.data) / "runs" / _safe(sid)
 
     def describe(self, args: dict | None = None) -> dict:
         reg = self.engine.reg
@@ -138,6 +145,7 @@ class FrontDoor:
         elif self._base is not None:
             (self._base / "current_session").write_text("")  # first session uses the base folder
         e.set_session(sess)
+        e.tracer.set_run(self.run_dir(sid))
         e.tracer.step(node="start_session", run_id=sid, args=redact(args))
         if world.get("mcp_url"):
             e._world = None  # the session's world door wins over env and over a test world
@@ -174,6 +182,8 @@ class FrontDoor:
         else:
             ans = {"event_id": ev["id"], "status": "accepted", "ack": "queued",
                    "summary": f"{ev['kind']} queued; the agent works on it now"}
+        if ev["type"] == "heartbeat":
+            self.write_report()   # run-report.md stays current through the run, not only at stop
         return self._keep("deliver", ev["id"], ans)
 
     def status(self, args: dict | None = None) -> dict:
@@ -190,6 +200,19 @@ class FrontDoor:
         self._extra = {**st, "session_id": e.session().get("session_id")}
         return {"state": state, "in_flight": e.queue.in_flight(), "memory_version": e.memory_version()}
 
+    def write_report(self) -> str | None:
+        """run-report.md in the run folder: per workflow, the last step reached, what failed and what to fix."""
+        e = self.engine
+        sid = (e.session() or {}).get("session_id")
+        if not sid:
+            return None
+        from ..observability.report import write_report
+        try:
+            return write_report(self.run_dir(sid), sid)
+        except Exception as ex:  # noqa: BLE001  (a report must never break stop)
+            e.tracer.step(node="error", where="run_report", error=str(ex)[:300])
+            return None
+
     def stop(self, args: dict | None = None) -> dict:
         args = args or {}
         e = self.engine
@@ -205,6 +228,7 @@ class FrontDoor:
                 return first
         e.control.set("kill", "1")  # every world write checks it; takes effect at once
         e.tracer.step(node="stop", stop_id=sid, reason=str(args.get("reason") or "")[:500], vnow=args.get("virtual_now"))
+        self.write_report()
         ans = {"stopped": True, "open_actions": e.open_actions()}
         self._extra = {"killed": True}
         return self._keep("stop", sid, ans) if sid else ans
