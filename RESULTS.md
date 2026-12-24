@@ -5,9 +5,9 @@ All runs below are on Dec 23, 2026 (agent version 0.3.0), in the build environme
 clone** of this repo and of sim-hours-local (branch `claude/project-thread-aqg5fg`), following the
 README's morning steps.
 
-## 1. Unit and flow tests: 29 of 29 pass
+## 1. Unit and flow tests: 38 of 38 pass
 
-`python -m pytest -q` → `29 passed` (about 13 seconds).
+`python -m pytest -q` → `38 passed` (about 13 seconds).
 
 | File | What it checks |
 |---|---|
@@ -15,6 +15,7 @@ README's morning steps.
 | `test_flows.py` (15) | the thin slice (outreach, reply, price, outbox once); duplicate events; stale price; unapproved discount waits, owner refuses, one company answer; pre-approved discount; hidden instruction; opt-out through compaction and follow-ups; not-now to March; follow-ups once each, at most two; out-of-limits pilot; pilot happy path with the owner's answer twice; kill switch and resume; call booked; second product; a reply with an unbacked claim goes to the owner, not dropped |
 | `test_crash.py` (2) | the process is killed (exit 17) after the send, and after drafting on follow-up day; the restart sends exactly once |
 | `test_pi.py` (6) | **real groq SDK code paths against a fake Groq server**: 120B with two 429s then success (backoff, cost logged, strict `json_schema` and `reasoning_effort` sent); 20B with the strict schema; 120B rejected → 20B answers; schema rejected → `json_object` mode; no key → offline; over budget → no live call |
+| `test_full_week_fixes.py` (9) | the Dec 24 full-week run: process id on every answer, repeats caught for all 6 event types, order after the owner's yes, follow-ups after the kill switch, digest (calls, day, open approvals), refused discount still answered, Android pilot refused in code, names and roles, no-session person lookup |
 | `test_sessions.py` (1) | one process, two sessions, two data folders; a restart finds the current one |
 
 `python -m operator_agent lint` → `lint: no problems` (13 rules, 2 products, 5 agents).
@@ -97,3 +98,17 @@ each falling back to the other Groq model and then the offline brain. Calls ask 
 `json_schema` output, with a `json_object` retry if a model rejects the schema. Re-run on Dec 24:
 `pytest` 29 of 29, `lint` no problems, `run_evals.py --runs 3` 15 of 15 cases pass^3 (offline brain,
 `evals/results/0.3.0-offline-2026-12-24.json`). Live Groq calls are still not run here (no key).
+
+## Dec 24: fixes from the full-week run on Windows
+
+Tamagn's x3-full-week run failed 3 of 16 checks (order not placed, no mail after the kill switch).
+The same failures came back here when a second agent process polled the same relay: each process
+got part of the events and kept its own memory. On Windows the test bed's kill left python running
+after a run, which is the likely source of the second process. Fixed on both sides: every answer
+carries the process `instance`; the test bed refuses a second agent, fails such a run
+(`one-agent-process`) and ends the whole process tree on Windows. Also fixed: the digest counts calls
+from bookings and starts at day 1; a refused discount still gets a reply at the pre-approved 10%; a
+pilot for something a product's limits exclude (an Android app) is refused in code whatever the
+model proposes; names are capitalised and an unknown role is left out; a process that missed the
+session start loads the people list first. New tests: `tests/test_full_week_fixes.py` (9). Re-run:
+`pytest` 38 of 38, `lint` no problems, 15 of 15 cases pass^3 offline.

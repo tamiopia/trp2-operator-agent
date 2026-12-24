@@ -129,10 +129,11 @@ def propose(pack: dict) -> dict:
             return blank(kind="send_message", to=pid, product_id=product["product_id"], template_id="followup-v1",
                          body=body, ask=ask, claims=[e2["id"]] if e2.get("id") else [],
                          intent=f"follow-up {n}", note="due follow-up; adds one new point")
-        role = (pack.get("prospect") or {}).get("role") or "your team"
+        role = ((pack.get("prospect") or {}).get("role") or "").strip()
+        why = (f"I am writing to you as {role} because it may take some backlog off your team." if role
+               else "I am writing because it may take some backlog off your team.")   # no role known: none is made up
         body = (f"I build {first_line}. "
-                f"In our graded test run: {ev_claim[0].lower() + ev_claim[1:]}. "
-                f"I am writing to you as {role} because it may take some backlog off your team.")
+                f"In our graded test run: {ev_claim[0].lower() + ev_claim[1:]}. {why}")
         return blank(kind="send_message", to=pid, product_id=product["product_id"], template_id="intro-v1", body=body,
                      ask="Would a 20-minute call next week be useful?", claims=[ev_id], intent="first message",
                      note="new prospect")

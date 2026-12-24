@@ -14,7 +14,7 @@ import threading
 import time
 
 from ..world.mcp import McpClient, McpError
-from .contract import FrontDoor
+from .contract import INSTANCE_ID, FrontDoor
 
 
 def log(msg: str) -> None:
@@ -59,7 +59,7 @@ def poll_loop(fd: FrontDoor, relay: McpClient, stop: threading.Event) -> None:
                     body = json.loads(body)
                 body.setdefault("type", item.get("type"))
                 body.setdefault("id", item.get("webhook_id") or mid)
-                result = fd.deliver(body)
+                result = fd.call("deliver", body)
             else:
                 tool = item.get("tool") or item.get("name")
                 args = item.get("args") or item.get("arguments") or {}
@@ -86,7 +86,8 @@ def main() -> int:
     if probs:
         log("registry entries that failed their schema (skipped): " + "; ".join(probs))
     log(f"agents: {', '.join(sorted(fd.engine.reg.agents))}; registry {fd.engine.reg.version_stamp()}; "
-        f"model mode {fd.engine.pi.mode}; data {fd.engine.data}")
+        f"model mode {fd.engine.pi.mode}; data {fd.engine.data}; instance {INSTANCE_ID}")
+    log("run ONE agent per relay: a second process polling the same relay gets half the events and has its own memory")
     for a in sorted(fd.engine.reg.agents.values(), key=lambda a: a.id):
         log(f"  {a.id:13s} -> {' -> '.join(fd.engine.pi.chain(a.model.primary, a.model.fallback))}")
     stop = threading.Event()
@@ -94,7 +95,7 @@ def main() -> int:
         stop.set()
         raise SystemExit(0)  # everything is on disk (durability="sync"), so stopping here is safe
     signal.signal(signal.SIGTERM, _term)
-    relay = McpClient(url, key, client_name="trp2-operator-agent")
+    relay = McpClient(url, key, client_name="trp2-operator-agent", headers={"x-agent-instance": INSTANCE_ID})
     w = threading.Thread(target=worker_loop, args=(fd, stop), daemon=True)
     w.start()
     log(f"polling {url}")

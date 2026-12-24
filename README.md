@@ -19,7 +19,7 @@ crashes and restarts.
   `claude/project-thread-aqg5fg`): 15 cases, a grader on the market-week rubric rows, pass^k, and a
   swimlane run viewer.
 
-**Where it stands (Dec 24, 2026):** every agent runs on Groq. 29 unit and flow tests pass; all 15 test-bed cases pass 3 of 3
+**Where it stands (Dec 24, 2026):** every agent runs on Groq. 38 unit and flow tests pass; all 15 test-bed cases pass 3 of 3
 runs with the offline brain. Live Groq calls have **not** been run yet (no key where this was built).
 See [RESULTS.md](RESULTS.md) and [CLAIMS.md](CLAIMS.md).
 
@@ -71,7 +71,7 @@ That is the only model key. Leave it empty to run everything on the offline brai
 ### 4. Check the agent
 
 ```bash
-python -m pytest -q                  # 29 tests: policy, outbox, flows, Pi, crash/restart, sessions
+python -m pytest -q                  # 38 tests: policy, outbox, flows, Pi, crash/restart, sessions
 python -m operator_agent lint        # the registries: schemas, rules, evidence, prices only in products
 python -m operator_agent pi-check    # one tiny live call per provider whose key is set
 ```
@@ -102,6 +102,13 @@ python -m operator_agent run
 ```
 
 (Crash cases need the page or the eval runner to start the agent, because they restart it.)
+
+**One agent per relay, never two.** Use the page's agent command *or* an agent you started yourself,
+not both. Two processes on one relay each get part of the events and keep their own memory, so
+approvals, follow-ups, duplicates and the digest all go wrong. The test bed now refuses to start its
+own agent when another one is already polling, fails a run where two answer (check
+`one-agent-process`), and the page shows "2 agents polling". On Windows, an agent left over from an
+earlier run can keep polling: close its terminal, or end `python.exe` in Task Manager.
 
 ### 6. Run the evals (pass^k) from the agent repo
 

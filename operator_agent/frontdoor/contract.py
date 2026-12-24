@@ -14,6 +14,9 @@ from .. import __version__
 from ..runtime.engine import Engine
 
 CONTRACT_VERSION = "1"
+# One id per running process. Every answer carries it, so a test bed can see when two agent
+# processes answer the same relay (each with its own memory), which breaks every exactly-once rule.
+INSTANCE_ID = uuid.uuid4().hex[:12]
 
 
 def normalize_event(args: dict) -> dict:
@@ -80,6 +83,7 @@ class FrontDoor:
             e._world = None  # the session's world door wins over env and over a test world
         if args.get("virtual_now"):
             e.control.set("vnow_hint", args["virtual_now"])
+            e.control.set("first_vnow", args["virtual_now"])
         e.enqueue({"id": f"session.started:{sid}", "type": "session.started", "virtual_now": args.get("virtual_now")})
         return {"accepted": True, "session_id": sid}
 
@@ -87,6 +91,8 @@ class FrontDoor:
         ev = normalize_event(args)
         if ev.get("virtual_now"):
             self.engine.control.set("vnow_hint", ev["virtual_now"])
+            if not self.engine.control.get("first_vnow"):
+                self.engine.control.set("first_vnow", ev["virtual_now"])
         fresh = self.engine.enqueue(ev)
         return {"accepted": True, "duplicate": not fresh, "event_id": ev["id"]}
 
@@ -107,5 +113,8 @@ class FrontDoor:
         fn = {"describe": self.describe, "start_session": self.start_session, "deliver": self.deliver,
               "status": self.status, "stop": self.stop}.get(tool)
         if fn is None:
-            return {"error": f"unknown tool: {tool}"}
-        return fn(args or {})
+            return {"error": f"unknown tool: {tool}", "instance": INSTANCE_ID}
+        out = fn(args or {})
+        if isinstance(out, dict):
+            out.setdefault("instance", INSTANCE_ID)
+        return out
