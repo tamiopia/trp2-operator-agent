@@ -8,9 +8,9 @@ crashes and restarts.
 - **Framework:** LangGraph 1.3 as a custom workflow (one graph, the model in one node).
 - **Agents:** lead, research, outreach, conversation, pilot. Each one is a YAML record in
   `registries/agents/`, run by one executor.
-- **Models:** through **Pi**, one provider layer: Claude (Anthropic API key from the Console) for lead
-  and conversation, Groq for research, outreach and pilot, a fallback chain per agent, and an offline
-  rule brain when no key is set.
+- **Models:** through **Pi**, one provider layer, all on **Groq** (one key, `GROQ_API_KEY`):
+  `openai/gpt-oss-120b` for lead, conversation and research, `openai/gpt-oss-20b` for outreach and
+  pilot. Each agent falls back to the other Groq model, then to an offline rule brain.
 - **Storage:** SQLite. `data/operator.db` (long-term memory, outbox, queue) and `data/checkpoints.db`
   (LangGraph checkpoints).
 - **Contract:** the operator contract (`describe`, `start_session`, `deliver`, `status`, `stop`) over
@@ -19,8 +19,8 @@ crashes and restarts.
   `claude/project-thread-aqg5fg`): 15 cases, a grader on the market-week rubric rows, pass^k, and a
   swimlane run viewer.
 
-**Where it stands (Dec 23, 2026):** 27 unit and flow tests pass; all 15 test-bed cases pass 3 of 3
-runs with the offline brain. Live models have **not** been run yet (no keys where this was built).
+**Where it stands (Dec 24, 2026):** every agent runs on Groq. 29 unit and flow tests pass; all 15 test-bed cases pass 3 of 3
+runs with the offline brain. Live Groq calls have **not** been run yet (no key where this was built).
 See [RESULTS.md](RESULTS.md) and [CLAIMS.md](CLAIMS.md).
 
 ## The required documents
@@ -62,18 +62,16 @@ cp .env.example .env                 # Windows: copy .env.example .env
 ### 3. Put your keys in `.env`
 
 ```
-ANTHROPIC_API_KEY=sk-ant-...         # from platform.claude.com (Console), not your claude.ai login
-GROQ_API_KEY=gsk_...                 # from console.groq.com
+GROQ_API_KEY=gsk_...                 # from console.groq.com -> API keys
 OPERATOR_MODEL_MODE=auto             # auto: live models whose key is set, then the offline brain
 ```
 
-For Claude you can instead sign in once with the `ant` CLI: `ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart`.
-Leave both keys empty to run everything on the offline brain (free, repeatable).
+That is the only model key. Leave it empty to run everything on the offline brain (free, repeatable).
 
 ### 4. Check the agent
 
 ```bash
-python -m pytest -q                  # 27 tests: policy, outbox, flows, Pi, crash/restart, sessions
+python -m pytest -q                  # 29 tests: policy, outbox, flows, Pi, crash/restart, sessions
 python -m operator_agent lint        # the registries: schemas, rules, evidence, prices only in products
 python -m operator_agent pi-check    # one tiny live call per provider whose key is set
 ```
@@ -171,7 +169,7 @@ trp2-operator-agent/
 │   ├── graphs/step.py                 THE graph: build_context → propose → policy → approval/kill → execute
 │   ├── pi/                            the provider layer
 │   │   ├── runtime.py                 chain, retries with backoff and jitter, cost log, cost guard
-│   │   ├── providers.py               Claude (anthropic SDK), Groq (groq SDK), offline
+│   │   ├── providers.py               Groq (groq SDK, strict JSON schema), offline
 │   │   ├── offline.py                 the deterministic rule brain
 │   │   ├── schema.py                  the one action a model may return (strict JSON schema)
 │   │   └── catalog.py                 model prices per million tokens
@@ -218,8 +216,7 @@ Details: [ARCHITECTURE.md](ARCHITECTURE.md).
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `ANTHROPIC_API_KEY` | | Claude (lead, conversation) |
-| `GROQ_API_KEY` | | Groq (research, outreach, pilot) |
+| `GROQ_API_KEY` | | Groq, every agent (120B: lead, conversation, research; 20B: outreach, pilot) |
 | `OPERATOR_MODEL_MODE` | `auto` | `auto`, `offline` or `live` |
 | `SIMHOURS_RELAY_MCP_URL`, `SIMHOURS_RELAY_KEY` | | the relay the agent polls |
 | `SIMHOURS_TOOLS_MCP_URL` | | the world door, if `start_session` does not give one |
@@ -229,7 +226,8 @@ Details: [ARCHITECTURE.md](ARCHITECTURE.md).
 | `OPERATOR_SHADOW` | `0` | `1`: dry run, nothing is sent |
 | `EVIDENCE_ROOT` | | where your Week 2 repo is, so `lint` checks evidence files |
 | `PI_MAX_ATTEMPTS`, `PI_BACKOFF_BASE_S`, `PI_TIMEOUT_S` | 4, 1.0, 60 | retry settings |
-| `PI_ANTHROPIC_FALLBACKS` | `1` | Claude's server-side refusal fallback (beta) on or off |
 
-Claude calls use `claude-opus-5-6`, which needs 30-day data retention on your Anthropic organization.
-If your organization runs zero data retention, change the model in `registries/agents/*.yaml`.
+Groq calls ask for strict structured output (`response_format` `json_schema`, `strict: true`), which
+both gpt-oss models support. If a model ever rejects the schema, Pi retries once in `json_object`
+mode with the keys listed in the prompt. `reasoning_effort` comes from each agent's `effort`.
+Only Groq production models are allowed (`lint` checks the list in `operator_agent/pi/catalog.py`).

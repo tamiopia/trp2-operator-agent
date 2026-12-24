@@ -7,7 +7,7 @@ single LangGraph workflow (`operator_agent/graphs/step.py`) with the model in ex
 model only **proposes** one structured action. Code decides the policy tier, asks the owner when the
 tier says so, checks the kill switch, and performs the action **exactly once** through an outbox.
 Agents never call each other: they hand work over as **events** on a durable queue. Every model call
-goes through **Pi**, one provider layer with Claude, Groq and an offline rule brain behind it.
+goes through **Pi**, one provider layer with Groq (gpt-oss-120b and gpt-oss-20b) and an offline rule brain behind it.
 
 ```
  Sim Hours / local test bed                    this agent
@@ -50,11 +50,11 @@ goes through **Pi**, one provider layer with Claude, Groq and an offline rule br
 
 | Agent | Wakes on | Model (primary → fallback) | Does |
 |---|---|---|---|
-| lead | session.started, heartbeat, owner.changed | Claude → Groq → offline | queues due follow-ups (code, exactly once by event id), re-queues deferred work, writes one owner digest a day |
-| research | session.started | Groq → Claude → offline | reads the pipeline, asks the owner's people about unwritten rules (capped), asks one fit question per company, emits `prospect.new` |
-| outreach | prospect.new, followup.due | Groq → Claude → offline | first message and follow-ups |
-| conversation | mail.reply | Claude → Groq → offline | answers replies; opt-out, not-now, hand-off, price, discount, call, pilot |
-| pilot | pilot.signed, pilot.submitted, pilot.status_changed | Groq (small) → Groq → offline | places the order after the owner's yes, keeps the customer informed |
+| lead | session.started, heartbeat, owner.changed | Groq 120B → Groq 20B → offline | queues due follow-ups (code, exactly once by event id), re-queues deferred work, writes one owner digest a day |
+| research | session.started | Groq 120B → Groq 20B → offline | reads the pipeline, asks the owner's people about unwritten rules (capped), asks one fit question per company, emits `prospect.new` |
+| outreach | prospect.new, followup.due | Groq 20B → Groq 120B → offline | first message and follow-ups |
+| conversation | mail.reply | Groq 120B → Groq 20B → offline | answers replies; opt-out, not-now, hand-off, price, discount, call, pilot |
+| pilot | pilot.signed, pilot.submitted, pilot.status_changed | Groq 20B → Groq 120B → offline | places the order after the owner's yes, keeps the customer informed |
 
 The research and lead steps that must be exact (follow-up timing, rule extraction, fit by company
 size) are code; the model writes text and picks the action. Dreaming and improver agents from the

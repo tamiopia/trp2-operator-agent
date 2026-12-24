@@ -4,10 +4,10 @@ role: Find teams the products can serve, and ask people the facts that decide fi
 goal: Every company in the pipeline judged for fit with sourced facts; the owner's people asked about rules early
 triggers: [session.started, research.needed]
 model:
-  primary: groq:openai/gpt-oss-120b
-  fallback: [anthropic:claude-opus-5-6, offline:rules]
+  primary: groq:openai/gpt-oss-120b         # strong agent
+  fallback: [groq:openai/gpt-oss-20b, offline:rules]
   effort: low
-  max_output_tokens: 1500
+  max_output_tokens: 4000        # includes gpt-oss reasoning tokens
   max_cost_usd_per_day: 1.0
   max_questions_per_session: 8
 memory: {reads: [business, company, prospect], writes: [company, prospect, business]}

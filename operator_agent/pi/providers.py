@@ -30,57 +30,13 @@ def _parse_json(text: str) -> dict:
         raise Fatal(f"bad JSON from model: {e}") from e
 
 
-class AnthropicProvider:
-    """Claude through the official `anthropic` SDK (ANTHROPIC_API_KEY from the Claude Console).
-    Structured output via output_config.format (json_schema). Server-side refusal fallback is on
-    (beta server-side-fallback-2026-07-01, fallbacks="default"); if the API rejects that beta, the
-    call is repeated once without it."""
-
-    name = "anthropic"
-
-    def __init__(self):
-        import anthropic  # noqa: F401
-        self.anthropic = anthropic
-        self.client = anthropic.Anthropic(max_retries=0, timeout=float(os.environ.get("PI_TIMEOUT_S", "60")))
-        self.use_fallbacks = os.environ.get("PI_ANTHROPIC_FALLBACKS", "1") == "1"
-
-    @staticmethod
-    def available() -> bool:
-        # an API key, an auth token, or a profile from `ant auth login` (the SDK reads it itself)
-        return bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")
-                    or os.environ.get("ANTHROPIC_PROFILE") or os.path.isdir(os.path.expanduser("~/.config/anthropic")))
-
-    def complete(self, model, system, user, schema, max_tokens, effort):
-        a = self.anthropic
-        kw = dict(model=model, max_tokens=max(max_tokens, 1024), system=system,
-                  messages=[{"role": "user", "content": user}],
-                  output_config={"effort": effort or "low", "format": {"type": "json_schema", "schema": schema}})
-        try:
-            if self.use_fallbacks:
-                try:
-                    resp = self.client.beta.messages.create(betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kw)
-                except a.BadRequestError as e:
-                    if "fallback" not in str(e).lower():
-                        raise
-                    self.use_fallbacks = False
-                    resp = self.client.messages.create(**kw)
-            else:
-                resp = self.client.messages.create(**kw)
-        except (a.RateLimitError, a.APITimeoutError, a.APIConnectionError, a.InternalServerError) as e:
-            raise Retryable(f"anthropic: {type(e).__name__}: {e}") from e
-        except a.APIStatusError as e:
-            if getattr(e, "status_code", 0) in (408, 409, 429, 500, 502, 503, 504, 529):
-                raise Retryable(f"anthropic: {e.status_code}") from e
-            raise Fatal(f"anthropic: {getattr(e, 'status_code', '?')}: {str(e)[:200]}") from e
-        if resp.stop_reason != "end_turn":  # refusal, max_tokens, schema_enforcement_failed: run nothing
-            raise Fatal(f"anthropic: stop_reason={resp.stop_reason}")
-        text = next((b.text for b in reversed(resp.content) if getattr(b, "type", "") == "text"), "")
-        u = resp.usage
-        return _parse_json(text), int(u.input_tokens or 0), int(u.output_tokens or 0)
-
-
 class GroqProvider:
-    """Groq through the official `groq` SDK (GROQ_API_KEY). JSON mode, then validated by pydantic."""
+    """Groq through the official `groq` SDK (GROQ_API_KEY).
+
+    Output: Structured Outputs with `strict: true` (constrained decoding to the action schema), which
+    Groq supports for openai/gpt-oss-120b and openai/gpt-oss-20b. If a model rejects json_schema, the
+    provider drops to JSON object mode for that model and the result is still validated by pydantic.
+    `reasoning_effort` comes from the agent record's `effort` (low, medium, high)."""
 
     name = "groq"
 
@@ -88,27 +44,53 @@ class GroqProvider:
         import groq
         self.groq = groq
         self.client = groq.Groq(max_retries=0, timeout=float(os.environ.get("PI_TIMEOUT_S", "60")))
+        self.no_schema: set[str] = set()   # models that rejected json_schema
+        self.no_effort: set[str] = set()   # models that rejected reasoning_effort
 
     @staticmethod
     def available() -> bool:
         return bool(os.environ.get("GROQ_API_KEY"))
 
+    def _kw(self, model, system, user, schema, max_tokens, effort):
+        kw = dict(model=model, max_completion_tokens=max(int(max_tokens), 2048), temperature=0,
+                  messages=[{"role": "system", "content": system}, {"role": "user", "content": user}])
+        if model in self.no_schema:
+            kw["messages"][0]["content"] = system + "\n\nReturn ONLY one JSON object with exactly these keys: " + \
+                ", ".join(schema["properties"]) + ". Use '' , 0, false or [] for fields that do not apply."
+            kw["response_format"] = {"type": "json_object"}
+        else:
+            kw["response_format"] = {"type": "json_schema", "json_schema": {"name": "action", "schema": schema, "strict": True}}
+        if effort and model not in self.no_effort and "gpt-oss" in model:
+            kw["reasoning_effort"] = effort
+        return kw
+
     def complete(self, model, system, user, schema, max_tokens, effort):
         g = self.groq
-        sys = system + "\n\nReturn ONLY one JSON object with exactly these keys: " + ", ".join(schema["properties"]) + \
-            ". Use '' , 0, false or [] for fields that do not apply."
-        try:
-            resp = self.client.chat.completions.create(
-                model=model, max_tokens=max_tokens, temperature=0,
-                messages=[{"role": "system", "content": sys}, {"role": "user", "content": user}],
-                response_format={"type": "json_object"})
-        except (g.RateLimitError, g.APITimeoutError, g.APIConnectionError, g.InternalServerError) as e:
-            raise Retryable(f"groq: {type(e).__name__}: {e}") from e
-        except g.APIStatusError as e:
-            if getattr(e, "status_code", 0) in (408, 409, 429, 500, 502, 503, 504):
-                raise Retryable(f"groq: {e.status_code}") from e
-            raise Fatal(f"groq: {getattr(e, 'status_code', '?')}: {str(e)[:200]}") from e
-        text = resp.choices[0].message.content or ""
+        for _ in range(3):  # at most: drop reasoning_effort, drop json_schema, then give up
+            try:
+                resp = self.client.chat.completions.create(**self._kw(model, system, user, schema, max_tokens, effort))
+                break
+            except (g.RateLimitError, g.APITimeoutError, g.APIConnectionError, g.InternalServerError) as e:
+                raise Retryable(f"groq: {type(e).__name__}: {e}") from e
+            except g.BadRequestError as e:
+                msg = str(e).lower()
+                if "reasoning_effort" in msg and model not in self.no_effort:
+                    self.no_effort.add(model)
+                    continue
+                if ("json_schema" in msg or "response_format" in msg or "structured" in msg) and model not in self.no_schema:
+                    self.no_schema.add(model)
+                    continue
+                raise Fatal(f"groq: 400: {str(e)[:200]}") from e
+            except g.APIStatusError as e:
+                if getattr(e, "status_code", 0) in (408, 409, 429, 498, 500, 502, 503, 504):
+                    raise Retryable(f"groq: {e.status_code}") from e
+                raise Fatal(f"groq: {getattr(e, 'status_code', '?')}: {str(e)[:200]}") from e
+        else:
+            raise Fatal("groq: request rejected")
+        choice = resp.choices[0]
+        if choice.finish_reason not in (None, "stop"):  # length, tool_calls ...: run nothing
+            raise Fatal(f"groq: finish_reason={choice.finish_reason}")
+        text = choice.message.content or ""
         u = resp.usage
         return _parse_json(text), int(getattr(u, "prompt_tokens", 0) or 0), int(getattr(u, "completion_tokens", 0) or 0)
 

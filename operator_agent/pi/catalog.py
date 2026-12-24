@@ -1,15 +1,11 @@
-"""Models Pi knows, with USD prices per million tokens (input, output).
-Check the providers' pricing pages before relying on cost numbers: anthropic.com/pricing, groq.com/pricing.
-An unknown model still runs; its cost is logged as 0 with a warning in the trace.
+"""Models Pi knows, with USD prices per million tokens (input, output), from Groq's model pages
+(console.groq.com/docs/models, read Dec 24, 2026). Check them before relying on cost numbers.
+Only Groq production models are listed: preview models can be shut down at short notice.
+An unknown model still runs; its cost is logged as 0.
 """
 PRICES = {
-    "anthropic:claude-opus-5-6": (4.00, 20.00),
-    "anthropic:claude-sonnet-5-6": (2.00, 10.00),
-    "anthropic:claude-haiku-5-5": (0.10, 0.50),
-    "groq:openai/gpt-oss-120b": (0.15, 0.60),
-    "groq:openai/gpt-oss-20b": (0.075, 0.30),
-    "groq:llama-3.3-70b-versatile": (0.59, 0.79),
-    "groq:moonshotai/kimi-k2-instruct": (1.00, 3.00),
+    "groq:openai/gpt-oss-120b": (0.33, 0.71),
+    "groq:openai/gpt-oss-20b": (0.17, 0.36),
     "offline:rules": (0.0, 0.0),
 }
 

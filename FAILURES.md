@@ -30,7 +30,7 @@ Before and after for the test bed (offline brain, k=1, then k=3):
 ## Known weak, or not done
 
 - **Live models have not been run.** No API keys were available where this was built. Pi is tested
-  against fake Claude and Groq servers (real SDK code paths), and the offline rule brain drives every
+  against a fake Groq server (real SDK code paths), and the offline rule brain drives every
   eval. The first thing to do: `python -m operator_agent pi-check`, then the evals with `--mode auto`.
 - **pass^k with the offline brain** measures the plumbing (crashes, duplicates, ordering, timing),
   not model variation: the brain gives the same answer every time.

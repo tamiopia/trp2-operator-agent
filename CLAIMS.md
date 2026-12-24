@@ -16,7 +16,7 @@ started yet.
 | One company gets one discount answer | `test_unapproved_discount_waits_and_company_gets_one_answer`; evals `f5`, `h3` | run |
 | A pilot outside the limits is never ordered | `test_out_of_limits_says_no_and_orders_nothing`; eval `f6` | run |
 | A signed pilot is ordered once after the owner's yes, and the customer is told each status | `test_pilot_happy_path_exactly_once`; eval `h6-pilot-happy` | run |
-| Claude and Groq calls work through Pi, with retries and fallback | `tests/test_pi.py` runs the real SDK code against **fake** Claude and Groq servers | run against fakes only |
+| Groq calls work through Pi, with strict structured output, retries and fallback | `tests/test_pi.py` runs the real groq SDK code against a **fake** Groq server | run against fakes only |
 | The agents behave well with live models | | **not run**: no API keys in the build environment. Run `python -m operator_agent pi-check`, then the evals with `--mode auto` |
 | The world tool names match the real Sim Hours operator world | | **not checked**: the contract page's tool names were not visible; change `world/tools-map.json` |
 | The contract input/output shapes match Sim Hours | | **not checked**: inferred; the front door accepts the common shapes |

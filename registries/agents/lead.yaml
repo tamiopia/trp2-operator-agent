@@ -4,10 +4,10 @@ role: Plan toward the owner's goal, queue due work for specialists, report again
 goal: The owner's measure on track; every due follow-up queued once; one digest a day
 triggers: [session.started, heartbeat, owner.changed]
 model:
-  primary: anthropic:claude-opus-5-6
-  fallback: [groq:openai/gpt-oss-120b, offline:rules]
+  primary: groq:openai/gpt-oss-120b         # strong agent
+  fallback: [groq:openai/gpt-oss-20b, offline:rules]
   effort: low
-  max_output_tokens: 1500
+  max_output_tokens: 4000        # includes gpt-oss reasoning tokens
   max_cost_usd_per_day: 1.5
 memory: {reads: [business, work, forecasts], writes: [work, forecasts]}
 context_recipe:

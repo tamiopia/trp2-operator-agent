@@ -3,8 +3,9 @@
 Modelled on pi-ai's unified provider API (one `complete()` for every provider, model ids written as
 `provider:model`, cost tracked per call), written in Python because the agent is Python.
 
-- providers: anthropic (Claude, official SDK, API key from the Console), groq (official SDK),
-  offline (a deterministic rule brain: free, repeatable, used for tests and when no key is set)
+- providers: groq (official SDK; production models openai/gpt-oss-120b and openai/gpt-oss-20b,
+  with strict Structured Outputs), offline (a deterministic rule brain: free, repeatable, used for
+  tests and when no key is set). A new provider is one class in providers.py.
 - each agent record names a primary model and a fallback chain (static routing, decision 2)
 - retries with exponential backoff and jitter on 429s, timeouts and 5xx (decision 3)
 - every call is logged with the agent name, provider, model, tokens and cost (model_calls table)

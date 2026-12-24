@@ -12,10 +12,10 @@ from dataclasses import dataclass, field
 from pydantic import ValidationError
 
 from .catalog import cost_usd
-from .providers import AnthropicProvider, Fatal, GroqProvider, OfflineProvider, Retryable
+from .providers import Fatal, GroqProvider, OfflineProvider, Retryable
 from .schema import ActionOut, action_json_schema, blank
 
-PROVIDERS = {"anthropic": AnthropicProvider, "groq": GroqProvider, "offline": OfflineProvider}
+PROVIDERS = {"groq": GroqProvider, "offline": OfflineProvider}
 
 
 @dataclass

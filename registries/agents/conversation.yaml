@@ -4,8 +4,8 @@ extends: base-prospect-facing
 role: Answer replies truthfully, handle objections, book calls, honour stop requests
 goal: Every reply answered once, truthfully, and moved to a booked call, a pilot, or a clean stop
 model:
-  primary: anthropic:claude-opus-5-6
-  fallback: [groq:openai/gpt-oss-120b, offline:rules]
+  primary: groq:openai/gpt-oss-120b         # strong agent: the 120B Groq production model
+  fallback: [groq:openai/gpt-oss-20b, offline:rules]
   effort: low
 triggers: [mail.reply]
 context_recipe:
