@@ -93,6 +93,8 @@ def main() -> int:
     probs = fd.engine.reg.errors
     if probs:
         log("registry entries that failed their schema (skipped): " + "; ".join(probs))
+    from ..graphs import step as _step
+    _step.DECISION_LOG = log   # each decision as one readable line in agent.log
     log(f"agents: {', '.join(sorted(fd.engine.reg.agents))}; registry {fd.engine.reg.version_stamp()}; "
         f"model mode {fd.engine.pi.mode}; data {fd.engine.data}; instance {INSTANCE_ID}")
     log("run ONE agent per relay: a second process polling the same relay gets half the events and has its own memory")

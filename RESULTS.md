@@ -205,3 +205,13 @@ Now in graphs/step.py (code, not the model):
 `FAKE_BRAIN_STYLE=live` makes the test stand-in repeat the live models' slips (ready pilot handed off,
 signed pilot handed off, price written into the body). With it, all 15 cases pass, as they do without
 it (3 of 3). 65 of 65 tests pass.
+
+## Dec 24: the pilot path, again (agent 0.5.4)
+
+Live h6 on 0.5.3 still placed no order: the model handed the ready pilot off with a valid reason code
+that was not pilot_ready, so 0.5.3's rule did not apply. Now a reply that plainly starts a pilot
+(`context/signals.pilot_start`: affirmative, no question, no hedge) becomes signal_pilot whatever the
+model chose, unless the prospect asked for a person or the text looks like an injection; a signed pilot
+always becomes submit_order unless the model saw a suspicious instruction. The limits check (R8) and the
+owner's yes (R5) still decide. agent.log now has one `[decide]` line per decision (agent, prospect,
+action, reason, tier, owner answer, code changes). 68 of 68 tests; 15 of 15 cases, normal and live-like.
