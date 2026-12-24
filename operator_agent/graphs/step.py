@@ -295,7 +295,9 @@ def n_propose(state: StepState, runtime: Runtime[Deps]):
             "attempts": res.attempts, "over_budget": res.over_budget}
     _tr(e, state, "propose", model=res.spec, cost_usd=res.cost_usd, tokens=[res.tokens_in, res.tokens_out],
         attempts=res.attempts, action={k: v for k, v in action.items() if k != "model_body"},
-        registry_versions=pack["registry_versions"])
+        registry_versions=pack["registry_versions"],
+        prompt={"trigger": (pack.get("trigger") or {}).get("type"), "sections": sorted(pack), "chars": len(str(pack))},
+        model_body=action.get("model_body", "")[:400])
     return {"proposed": action, "model_meta": meta, "model_unavailable": None}
 
 

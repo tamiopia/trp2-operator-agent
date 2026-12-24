@@ -161,6 +161,18 @@ def load_world_token(data_dir) -> dict:
     return {}
 
 
+def _short(x, n: int = 300):
+    """A world call's args or result for the run log: tokens never, long text cut."""
+    try:
+        s = json.dumps(x, default=str)
+    except (TypeError, ValueError):
+        s = str(x)
+    for k in ("operator_token", "token", "authorization"):
+        if k in s.lower():
+            return "<withheld>"
+    return s if len(s) <= n else s[:n] + "..."
+
+
 class McpWorld(World):
     def __init__(self, url: str, token: str | None = None, tools_map: dict | None = None, tracer=None, discover: bool = True):
         self.c = McpClient(url, token)
@@ -199,7 +211,17 @@ class McpWorld(World):
         if self._want_discovery:
             self._want_discovery = False
             self.discover()
-        return self.c.call(self.m.get(logical, logical), args)
+        name = self.m.get(logical, logical)
+        try:
+            out = self.c.call(name, args)
+        except Exception as ex:
+            if self.tracer:
+                self.tracer.step(node="world_call", tool=name, ok=False, args=_short(args), error=str(ex)[:300])
+            raise
+        if self.tracer:
+            bad = isinstance(out, dict) and (out.get("error") or out.get("accepted") is False)
+            self.tracer.step(node="world_call", tool=name, ok=not bad, args=_short(args), result=_short(out))
+        return out
 
     def brief(self): return self._call("brief", {})
     def pipeline_list(self): return self._call("pipeline_list", {})

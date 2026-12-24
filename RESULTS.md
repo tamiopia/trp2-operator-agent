@@ -215,3 +215,12 @@ model chose, unless the prospect asked for a person or the text looks like an in
 always becomes submit_order unless the model saw a suspicious instruction. The limits check (R8) and the
 owner's yes (R5) still decide. agent.log now has one `[decide]` line per decision (agent, prospect,
 action, reason, tier, owner answer, code changes). 68 of 68 tests; 15 of 15 cases, normal and live-like.
+
+## Dec 24: a log for every run (agent 0.5.5)
+
+Live h6 with real delivery passed 100 on 0.5.4 (his Week 2 harness built and delivered the pilot).
+Now every Sim Hours run gets OPERATOR_DATA/runs/<session_id>/ with steps.jsonl (every inbound event,
+model call with prompt summary, answer and repairs, world call with args and result, decision) and
+run-report.md (per workflow: last step reached, failures and code corrections, what to fix), rewritten
+on every tick and at stop. `python -m operator_agent report [session_id]` prints it. World tokens never
+go in. 68 of 68 tests; 15 of 15 cases.
