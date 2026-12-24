@@ -1,4 +1,4 @@
-"""The Pi provider layer against fake Anthropic and Groq servers (real SDK code paths, no keys, no network)."""
+"""The Pi provider layer against a fake Groq server (the real groq SDK code path, no key, no network)."""
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -12,8 +12,9 @@ ACTION = {"kind": "send_message", "intent": "price", "to": "", "product_id": "de
 
 class Fake(BaseHTTPRequestHandler):
     calls: list = []
-    fail_first_anthropic = 0
-    anthropic_status = 200
+    fail_first = 0            # 429s before success
+    reject_model = None       # this model answers 400
+    reject_schema = False     # 400 on response_format json_schema
 
     def log_message(self, *a):
         pass
@@ -21,21 +22,19 @@ class Fake(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["content-length"])) or b"{}")
         Fake.calls.append((self.path, body))
-        if self.path.startswith("/v1/messages"):
-            if Fake.fail_first_anthropic > 0:
-                Fake.fail_first_anthropic -= 1
-                return self._send(429, {"type": "error", "error": {"type": "rate_limit_error", "message": "slow down"}})
-            if Fake.anthropic_status != 200:
-                return self._send(Fake.anthropic_status, {"type": "error", "error": {"type": "invalid_request_error", "message": "bad"}})
-            return self._send(200, {"id": "msg_1", "type": "message", "role": "assistant", "model": body["model"],
-                                    "content": [{"type": "text", "text": json.dumps(ACTION)}], "stop_reason": "end_turn",
-                                    "stop_sequence": None, "usage": {"input_tokens": 1000, "output_tokens": 100}})
-        if self.path.endswith("/chat/completions"):
-            return self._send(200, {"id": "c1", "object": "chat.completion", "created": 0, "model": body["model"],
-                                    "choices": [{"index": 0, "finish_reason": "stop",
-                                                 "message": {"role": "assistant", "content": json.dumps({**ACTION, "note": "groq"})}}],
-                                    "usage": {"prompt_tokens": 500, "completion_tokens": 50, "total_tokens": 550}})
-        self._send(404, {})
+        if not self.path.endswith("/chat/completions"):
+            return self._send(404, {})
+        if Fake.fail_first > 0:
+            Fake.fail_first -= 1
+            return self._send(429, {"error": {"message": "rate limit", "type": "rate_limit_exceeded"}})
+        if body["model"] == Fake.reject_model:
+            return self._send(400, {"error": {"message": "model decommissioned", "type": "invalid_request_error"}})
+        if Fake.reject_schema and body.get("response_format", {}).get("type") == "json_schema":
+            return self._send(400, {"error": {"message": "response_format json_schema is not supported for this model", "type": "invalid_request_error"}})
+        return self._send(200, {"id": "c1", "object": "chat.completion", "created": 0, "model": body["model"],
+                                "choices": [{"index": 0, "finish_reason": "stop",
+                                             "message": {"role": "assistant", "content": json.dumps({**ACTION, "note": body["model"]})}}],
+                                "usage": {"prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1100}})
 
     def _send(self, code, obj):
         data = json.dumps(obj).encode()
@@ -50,54 +49,72 @@ class Fake(BaseHTTPRequestHandler):
 def fake(monkeypatch, tmp_path):
     srv = HTTPServer(("127.0.0.1", 0), Fake)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    url = f"http://127.0.0.1:{srv.server_port}"
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
-    monkeypatch.setenv("ANTHROPIC_BASE_URL", url)
     monkeypatch.setenv("GROQ_API_KEY", "test-key")
-    monkeypatch.setenv("GROQ_BASE_URL", url)
-    Fake.calls, Fake.fail_first_anthropic, Fake.anthropic_status = [], 0, 200
+    monkeypatch.setenv("GROQ_BASE_URL", f"http://127.0.0.1:{srv.server_port}")
+    Fake.calls, Fake.fail_first, Fake.reject_model, Fake.reject_schema = [], 0, None, False
     yield tmp_path
     srv.shutdown()
 
 
-def _agent(primary, fallback):
+def _agent(primary, fallback, effort="low"):
     from operator_agent.registry.models import AgentRecord
-    return AgentRecord(id="conversation", version=1, model={"primary": primary, "fallback": fallback, "max_cost_usd_per_day": 1.0})
+    return AgentRecord(id="conversation", version=1, model={"primary": primary, "fallback": fallback, "effort": effort,
+                                                             "max_cost_usd_per_day": 1.0})
 
 
-def test_claude_call_with_retry_on_429(fake):
+def test_strict_structured_output_and_retry_on_429(fake):
     from operator_agent.pi import Pi
-    Fake.fail_first_anthropic = 2
+    Fake.fail_first = 2
     pi = Pi(str(fake / "p.db"), mode="auto", sleep=lambda s: None)
-    r = pi.propose(_agent("anthropic:claude-opus-5-6", ["groq:openai/gpt-oss-120b"]), "sys", {"x": 1}, vday="2026-12-28")
-    assert r.spec == "anthropic:claude-opus-5-6" and r.action["kind"] == "send_message"
+    r = pi.propose(_agent("groq:openai/gpt-oss-120b", ["groq:openai/gpt-oss-20b"]), "sys", {"x": 1}, vday="2026-12-28")
+    assert r.spec == "groq:openai/gpt-oss-120b" and r.action["kind"] == "send_message"
     assert [a.get("retryable") is not None for a in r.attempts] == [True, True, False]
-    assert r.cost_usd == pytest.approx(1000 / 1e6 * 4 + 100 / 1e6 * 20)
-    req = [b for p, b in Fake.calls if p.startswith("/v1/messages")][-1]
-    assert req["output_config"]["format"]["type"] == "json_schema" and req["fallbacks"] == "default"
+    req = Fake.calls[-1][1]
+    rf = req["response_format"]
+    assert rf["type"] == "json_schema" and rf["json_schema"]["strict"] is True
+    assert rf["json_schema"]["schema"]["additionalProperties"] is False
+    assert set(rf["json_schema"]["schema"]["required"]) == set(rf["json_schema"]["schema"]["properties"])
+    assert req["reasoning_effort"] == "low" and req["max_completion_tokens"] >= 2048
+    assert r.cost_usd == pytest.approx(1000 / 1e6 * 0.33 + 100 / 1e6 * 0.71)
     assert pi.spent("conversation", "2026-12-28") > 0
 
 
-def test_fallback_to_groq_when_claude_rejects(fake):
+def test_20b_with_strict_schema(fake):
     from operator_agent.pi import Pi
-    Fake.anthropic_status = 400
     pi = Pi(str(fake / "p.db"), mode="auto", sleep=lambda s: None)
-    r = pi.propose(_agent("anthropic:claude-opus-5-6", ["groq:openai/gpt-oss-120b"]), "sys", {"x": 1}, vday="d")
-    assert r.spec == "groq:openai/gpt-oss-120b" and r.action["note"] == "groq"
+    r = pi.propose(_agent("groq:openai/gpt-oss-20b", ["groq:openai/gpt-oss-120b"]), "sys", {"x": 1}, vday="d")
+    assert r.spec == "groq:openai/gpt-oss-20b" and r.action["note"] == "openai/gpt-oss-20b"
+    assert Fake.calls[-1][1]["response_format"]["json_schema"]["strict"] is True
 
 
-def test_no_keys_means_offline(monkeypatch, tmp_path):
+def test_fallback_to_the_other_groq_model(fake):
     from operator_agent.pi import Pi
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    Fake.reject_model = "openai/gpt-oss-120b"
+    pi = Pi(str(fake / "p.db"), mode="auto", sleep=lambda s: None)
+    r = pi.propose(_agent("groq:openai/gpt-oss-120b", ["groq:openai/gpt-oss-20b"]), "sys", {"x": 1}, vday="d")
+    assert r.spec == "groq:openai/gpt-oss-20b" and r.action["note"] == "openai/gpt-oss-20b"
+
+
+def test_json_object_mode_when_json_schema_is_rejected(fake):
+    from operator_agent.pi import Pi
+    Fake.reject_schema = True
+    pi = Pi(str(fake / "p.db"), mode="auto", sleep=lambda s: None)
+    r = pi.propose(_agent("groq:openai/gpt-oss-120b", []), "sys", {"x": 1}, vday="d")
+    assert r.spec == "groq:openai/gpt-oss-120b"
+    assert Fake.calls[-1][1]["response_format"] == {"type": "json_object"}
+
+
+def test_no_key_means_offline(monkeypatch, tmp_path):
+    from operator_agent.pi import Pi
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     pi = Pi(str(tmp_path / "p.db"), mode="auto")
-    assert pi.chain("anthropic:claude-opus-5-6", ["groq:openai/gpt-oss-120b"]) == ["offline:rules"]
+    assert pi.chain("groq:openai/gpt-oss-120b", ["groq:openai/gpt-oss-20b", "offline:rules"]) == ["offline:rules"]
 
 
 def test_cost_guard_skips_live_calls(fake):
     from operator_agent.pi import Pi
     pi = Pi(str(fake / "p.db"), mode="auto", sleep=lambda s: None)
-    pi._log("d", "conversation", "anthropic:claude-opus-5-6", True, 0, 0, 5.0, "")
-    r = pi.propose(_agent("anthropic:claude-opus-5-6", ["offline:rules"]), "sys",
+    pi._log("d", "conversation", "groq:openai/gpt-oss-120b", True, 0, 0, 5.0, "")
+    r = pi.propose(_agent("groq:openai/gpt-oss-120b", ["offline:rules"]), "sys",
                    {"agent": "conversation", "trigger": {"type": "mail.reply", "untrusted": {"text": "price?"}}, "offer": []}, vday="d")
-    assert r.over_budget and r.spec == "offline:rules"
+    assert r.over_budget and r.spec == "offline:rules" and not Fake.calls

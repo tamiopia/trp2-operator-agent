@@ -13,8 +13,11 @@ def test_registries_load_and_lint_clean():
     assert set(e.reg.agents) == {"lead", "research", "outreach", "conversation", "pilot"}
     assert len(e.reg.owner.rules) >= 10
     assert lint(e.reg) == []
-    assert e.reg.agents["outreach"].model.primary.startswith("groq:")      # Groq for outreach
-    assert e.reg.agents["conversation"].model.primary.startswith("anthropic:")  # Claude for conversation
+    for a in ("lead", "conversation", "research"):                     # strong agents: Groq 120B
+        assert e.reg.agents[a].model.primary == "groq:openai/gpt-oss-120b"
+    for a in ("outreach", "pilot"):                                    # small agents: Groq 20B
+        assert e.reg.agents[a].model.primary == "groq:openai/gpt-oss-20b"
+    assert all(s.startswith(("groq:", "offline:")) for a in e.reg.agents.values() for s in [a.model.primary, *a.model.fallback])
 
 
 def test_owner_change_is_a_new_version():

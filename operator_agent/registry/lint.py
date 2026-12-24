@@ -44,7 +44,13 @@ def lint(reg: Registry) -> list[str]:
             problems.append(f"agent {a.id}: no triggers")
         if PRICE_RE.search(a.instructions or ""):
             problems.append(f"agent {a.id}: instructions mention a price; prices live only in products/")
+        from ..pi.catalog import PRICES
+        from ..pi.runtime import PROVIDERS
         for spec in [a.model.primary, *a.model.fallback]:
             if ":" not in spec:
                 problems.append(f"agent {a.id}: model '{spec}' must be provider:model")
+            elif spec.split(":", 1)[0] not in PROVIDERS:
+                problems.append(f"agent {a.id}: unknown provider in '{spec}' (known: {', '.join(PROVIDERS)})")
+            elif spec not in PRICES:
+                problems.append(f"agent {a.id}: '{spec}' is not in pi/catalog.py (use a Groq production model)")
     return problems

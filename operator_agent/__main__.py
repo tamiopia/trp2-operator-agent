@@ -2,7 +2,7 @@
 
   python -m operator_agent run            relay worker (the agent, connected to Sim Hours or the local test bed)
   python -m operator_agent lint           check the registries
-  python -m operator_agent pi-check       one tiny live call per provider whose key is set
+  python -m operator_agent pi-check       one tiny live call to each Groq model (needs GROQ_API_KEY)
   python -m operator_agent status         queue, sends, approvals, cost
   python -m operator_agent why <person>   one prospect's decision timeline from the traces
   python -m operator_agent digest         today's owner digest
@@ -39,12 +39,10 @@ def main(argv: list[str]) -> int:
         print(f"wrote {out}")
         return 0
     if cmd == "pi-check":
-        import os
-        from .pi.providers import AnthropicProvider, GroqProvider
+        from .pi.providers import GroqProvider
         from .pi.schema import action_json_schema
         ok = True
-        tests = [("anthropic", AnthropicProvider, os.environ.get("PI_CHECK_ANTHROPIC_MODEL", "claude-opus-5-6")),
-                 ("groq", GroqProvider, os.environ.get("PI_CHECK_GROQ_MODEL", "openai/gpt-oss-120b"))]
+        tests = [("groq", GroqProvider, "openai/gpt-oss-120b"), ("groq", GroqProvider, "openai/gpt-oss-20b")]
         for name, cls, model in tests:
             if not cls.available():
                 print(f"{name}: no key set, skipped")

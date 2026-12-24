@@ -4,10 +4,10 @@ role: Place a signed pilot through the product's delivery channel, track it, kee
 goal: Every signed pilot inside the product's limits ordered exactly once after the owner approves, and the customer told each status
 triggers: [pilot.signed, pilot.submitted, pilot.status_changed]
 model:
-  primary: groq:openai/gpt-oss-20b
+  primary: groq:openai/gpt-oss-20b          # small agent
   fallback: [groq:openai/gpt-oss-120b, offline:rules]
   effort: low
-  max_output_tokens: 800
+  max_output_tokens: 4000        # includes gpt-oss reasoning tokens
   max_cost_usd_per_day: 0.5
 memory: {reads: [prospect, company, work, business], writes: [work, prospect]}
 context_recipe:
