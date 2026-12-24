@@ -149,3 +149,23 @@ profit and loss from real records only: pilots ordered, at the registry price re
 were ordered (booked, not paid), minus model cost. The delivery harness's own cost is not recorded,
 so it shows as unknown. Each order now traces `order_revenue`, which the test bed's Cost & PnL view
 reads. `pytest` 53 of 53.
+
+## Dec 24: Groq's schema check (agent 0.5.1)
+
+A live x3-full-week run (scores 79, 83, 83) showed 15 fallbacks and 12 held steps, all with Groq's
+400 "Generated JSON does not match the expected schema". Groq checks a `strict` json_schema answer
+after the model writes it and rejects it whole on a small slip, returning what the model wrote as
+`failed_generation`. Now, in `pi/providers.py` and `pi/schema.py`:
+
+- the rejected answer is repaired locally when it reads as one action (missing fields filled, a number
+  or true/false sent as text read, a kind like "send_email" read as send_message, extra keys dropped);
+  an unknown kind is never guessed, and the step goes on;
+- otherwise the same model is asked once more in JSON object mode with the shape spelled out, and that
+  answer is repaired and checked the same way;
+- after two schema misses a model stays in JSON object mode for the rest of the process;
+- every repair is traced as `model_answer_repaired` with what was fixed, and shows on the test bed's
+  Cost & PnL view. Groq reports no tokens for a rejected answer, so its cost is not counted.
+
+Code still checks every action against the owner's rules afterwards. 57 of 57 tests pass (4 new, against
+a fake Groq server that returns the real 400 shape); 15 of 15 cases pass 3 of 3 on the test stand-in.
+The live fix still has to be confirmed on Groq.

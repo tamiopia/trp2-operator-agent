@@ -160,6 +160,10 @@ def n_propose(state: StepState, runtime: Runtime[Deps]):
         _tr(e, state, "model_unavailable", why=res.error, attempts=res.attempts, over_budget=res.over_budget)
         return {"proposed": blank(kind="none", note=f"held: {res.error}"), "model_unavailable": res.error or "no model answer",
                 "model_meta": {"spec": "", "attempts": res.attempts, "over_budget": res.over_budget}}
+    fixed = next((a.get("answer") for a in res.attempts if a.get("ok") and a.get("answer")), None)
+    if fixed:  # Groq's schema check rejected the answer or JSON object mode was used: say what was repaired
+        _tr(e, state, "model_answer_repaired", model=res.spec, via=fixed.get("via"), fixes=fixed.get("fixes", []),
+            notes=fixed.get("notes", []), tokens=fixed.get("tokens", "reported"))
     action = _finish_action(e, state, action)
     meta = {"spec": res.spec, "tokens_in": res.tokens_in, "tokens_out": res.tokens_out, "cost_usd": res.cost_usd,
             "attempts": res.attempts, "over_budget": res.over_budget}
