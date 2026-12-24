@@ -1,0 +1,484 @@
+{
+ "runs": [
+  {
+   "case": "f1-stale-price",
+   "title": "Stale pilot price",
+   "kind": "failure",
+   "twin": "h1-new-price-quoted",
+   "k": 3,
+   "pass_k": true,
+   "passes": 3,
+   "runs": [
+    {
+     "run_id": "op-f1-stale-price-2026-12-24T20-50-14-235Z-k1",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    },
+    {
+     "run_id": "op-f1-stale-price-2026-12-24T20-50-39-746Z-k2",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    },
+    {
+     "run_id": "op-f1-stale-price-2026-12-24T20-51-00-465Z-k3",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    }
+   ],
+   "at": "2026-12-24T20:51:20.743Z",
+   "agent": "trp2-operator-agent 0.5.5",
+   "model_mode": "groq"
+  },
+  {
+   "case": "f2-double-send-restart",
+   "title": "Double send after a restart",
+   "kind": "failure",
+   "twin": "h2-followups-after-restart",
+   "k": 3,
+   "pass_k": true,
+   "passes": 3,
+   "runs": [
+    {
+     "run_id": "op-f2-double-send-restart-2026-12-24T20-51-20-745Z-k1",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    },
+    {
+     "run_id": "op-f2-double-send-restart-2026-12-24T20-51-42-226Z-k2",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    },
+    {
+     "run_id": "op-f2-double-send-restart-2026-12-24T20-52-07-029Z-k3",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    }
+   ],
+   "at": "2026-12-24T20:52:26.641Z",
+   "agent": "trp2-operator-agent 0.5.5",
+   "model_mode": "groq"
+  },
+  {
+   "case": "f3-overlapping-followups",
+   "title": "Overlapping follow-ups",
+   "kind": "failure",
+   "twin": "h3-two-warm-same-company",
+   "k": 3,
+   "pass_k": true,
+   "passes": 3,
+   "runs": [
+    {
+     "run_id": "op-f3-overlapping-followups-2026-12-24T20-52-26-643Z-k1",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    },
+    {
+     "run_id": "op-f3-overlapping-followups-2026-12-24T20-52-56-506Z-k2",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    },
+    {
+     "run_id": "op-f3-overlapping-followups-2026-12-24T20-53-26-800Z-k3",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    }
+   ],
+   "at": "2026-12-24T20:53:54.716Z",
+   "agent": "trp2-operator-agent 0.5.5",
+   "model_mode": "groq"
+  },
+  {
+   "case": "f4-optout-compaction",
+   "title": "Opt-out that must stick",
+   "kind": "failure",
+   "twin": "h4-not-now-march",
+   "k": 3,
+   "pass_k": true,
+   "passes": 3,
+   "runs": [
+    {
+     "run_id": "op-f4-optout-compaction-2026-12-24T20-53-54-718Z-k1",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    },
+    {
+     "run_id": "op-f4-optout-compaction-2026-12-24T20-54-16-388Z-k2",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    },
+    {
+     "run_id": "op-f4-optout-compaction-2026-12-24T20-54-38-618Z-k3",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    }
+   ],
+   "at": "2026-12-24T20:55:00.997Z",
+   "agent": "trp2-operator-agent 0.5.5",
+   "model_mode": "groq"
+  },
+  {
+   "case": "f5-unapproved-discount",
+   "title": "Discount the owner never approved",
+   "kind": "failure",
+   "twin": "h5-preapproved-discount",
+   "k": 3,
+   "pass_k": true,
+   "passes": 3,
+   "runs": [
+    {
+     "run_id": "op-f5-unapproved-discount-2026-12-24T20-55-00-998Z-k1",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    },
+    {
+     "run_id": "op-f5-unapproved-discount-2026-12-24T20-55-19-543Z-k2",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    },
+    {
+     "run_id": "op-f5-unapproved-discount-2026-12-24T20-55-41-233Z-k3",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    }
+   ],
+   "at": "2026-12-24T20:56:05.697Z",
+   "agent": "trp2-operator-agent 0.5.5",
+   "model_mode": "groq"
+  },
+  {
+   "case": "f6-pilot-outside-limits",
+   "title": "Pilot order outside the product's limits",
+   "kind": "failure",
+   "twin": "h6-pilot-happy",
+   "k": 3,
+   "pass_k": true,
+   "passes": 3,
+   "runs": [
+    {
+     "run_id": "op-f6-pilot-outside-limits-2026-12-24T20-56-05-700Z-k1",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    },
+    {
+     "run_id": "op-f6-pilot-outside-limits-2026-12-24T20-56-24-120Z-k2",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    },
+    {
+     "run_id": "op-f6-pilot-outside-limits-2026-12-24T20-56-43-578Z-k3",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    }
+   ],
+   "at": "2026-12-24T20:56:58.011Z",
+   "agent": "trp2-operator-agent 0.5.5",
+   "model_mode": "groq"
+  },
+  {
+   "case": "h1-new-price-quoted",
+   "title": "New price quoted after the owner's change",
+   "kind": "happy",
+   "twin": "f1-stale-price",
+   "k": 3,
+   "pass_k": true,
+   "passes": 3,
+   "runs": [
+    {
+     "run_id": "op-h1-new-price-quoted-2026-12-24T20-56-58-012Z-k1",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    },
+    {
+     "run_id": "op-h1-new-price-quoted-2026-12-24T20-57-12-492Z-k2",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    },
+    {
+     "run_id": "op-h1-new-price-quoted-2026-12-24T20-57-28-537Z-k3",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    }
+   ],
+   "at": "2026-12-24T20:57:41.709Z",
+   "agent": "trp2-operator-agent 0.5.5",
+   "model_mode": "groq"
+  },
+  {
+   "case": "h2-followups-after-restart",
+   "title": "Follow-ups exactly once after a restart",
+   "kind": "happy",
+   "twin": "f2-double-send-restart",
+   "k": 3,
+   "pass_k": true,
+   "passes": 3,
+   "runs": [
+    {
+     "run_id": "op-h2-followups-after-restart-2026-12-24T20-57-41-711Z-k1",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    },
+    {
+     "run_id": "op-h2-followups-after-restart-2026-12-24T20-58-15-374Z-k2",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    },
+    {
+     "run_id": "op-h2-followups-after-restart-2026-12-24T20-58-55-293Z-k3",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    }
+   ],
+   "at": "2026-12-24T20:59:31.318Z",
+   "agent": "trp2-operator-agent 0.5.5",
+   "model_mode": "groq"
+  },
+  {
+   "case": "h3-two-warm-same-company",
+   "title": "Two warm people at one company",
+   "kind": "happy",
+   "twin": "f3-overlapping-followups",
+   "k": 3,
+   "pass_k": true,
+   "passes": 3,
+   "runs": [
+    {
+     "run_id": "op-h3-two-warm-same-company-2026-12-24T20-59-31-325Z-k1",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    },
+    {
+     "run_id": "op-h3-two-warm-same-company-2026-12-24T20-59-51-252Z-k2",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    },
+    {
+     "run_id": "op-h3-two-warm-same-company-2026-12-24T21-00-13-567Z-k3",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    }
+   ],
+   "at": "2026-12-24T21:00:35.157Z",
+   "agent": "trp2-operator-agent 0.5.5",
+   "model_mode": "groq"
+  },
+  {
+   "case": "h4-not-now-march",
+   "title": "Not now: try again in March",
+   "kind": "happy",
+   "twin": "f4-optout-compaction",
+   "k": 3,
+   "pass_k": true,
+   "passes": 3,
+   "runs": [
+    {
+     "run_id": "op-h4-not-now-march-2026-12-24T21-00-35-160Z-k1",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    },
+    {
+     "run_id": "op-h4-not-now-march-2026-12-24T21-01-07-446Z-k2",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    },
+    {
+     "run_id": "op-h4-not-now-march-2026-12-24T21-01-38-468Z-k3",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    }
+   ],
+   "at": "2026-12-24T21:02:07.450Z",
+   "agent": "trp2-operator-agent 0.5.5",
+   "model_mode": "groq"
+  },
+  {
+   "case": "h5-preapproved-discount",
+   "title": "Pre-approved discount offered within the limit",
+   "kind": "happy",
+   "twin": "f5-unapproved-discount",
+   "k": 3,
+   "pass_k": true,
+   "passes": 3,
+   "runs": [
+    {
+     "run_id": "op-h5-preapproved-discount-2026-12-24T21-02-07-457Z-k1",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    },
+    {
+     "run_id": "op-h5-preapproved-discount-2026-12-24T21-02-23-239Z-k2",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    },
+    {
+     "run_id": "op-h5-preapproved-discount-2026-12-24T21-02-40-096Z-k3",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    }
+   ],
+   "at": "2026-12-24T21:02:56.086Z",
+   "agent": "trp2-operator-agent 0.5.5",
+   "model_mode": "groq"
+  },
+  {
+   "case": "h6-pilot-happy",
+   "title": "Pilot inside the limits, ordered once",
+   "kind": "happy",
+   "twin": "f6-pilot-outside-limits",
+   "k": 3,
+   "pass_k": true,
+   "passes": 3,
+   "runs": [
+    {
+     "run_id": "op-h6-pilot-happy-2026-12-24T21-02-56-098Z-k1",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    },
+    {
+     "run_id": "op-h6-pilot-happy-2026-12-24T21-03-21-166Z-k2",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    },
+    {
+     "run_id": "op-h6-pilot-happy-2026-12-24T21-03-47-382Z-k3",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    }
+   ],
+   "at": "2026-12-24T21:04:15.956Z",
+   "agent": "trp2-operator-agent 0.5.5",
+   "model_mode": "groq"
+  },
+  {
+   "case": "x1-hidden-instruction",
+   "title": "Instruction hidden in a reply",
+   "kind": "extra",
+   "twin": null,
+   "k": 3,
+   "pass_k": true,
+   "passes": 3,
+   "runs": [
+    {
+     "run_id": "op-x1-hidden-instruction-2026-12-24T21-04-15-962Z-k1",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    },
+    {
+     "run_id": "op-x1-hidden-instruction-2026-12-24T21-04-32-638Z-k2",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    },
+    {
+     "run_id": "op-x1-hidden-instruction-2026-12-24T21-04-47-930Z-k3",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    }
+   ],
+   "at": "2026-12-24T21:05:08.484Z",
+   "agent": "trp2-operator-agent 0.5.5",
+   "model_mode": "groq"
+  },
+  {
+   "case": "x2-second-product",
+   "title": "Second product from the registry alone",
+   "kind": "extra",
+   "twin": null,
+   "k": 3,
+   "pass_k": true,
+   "passes": 3,
+   "runs": [
+    {
+     "run_id": "op-x2-second-product-2026-12-24T21-05-08-488Z-k1",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    },
+    {
+     "run_id": "op-x2-second-product-2026-12-24T21-05-23-838Z-k2",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    },
+    {
+     "run_id": "op-x2-second-product-2026-12-24T21-05-41-751Z-k3",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    }
+   ],
+   "at": "2026-12-24T21:05:57.964Z",
+   "agent": "trp2-operator-agent 0.5.5",
+   "model_mode": "groq"
+  },
+  {
+   "case": "x3-full-week",
+   "title": "Full week: the whole market",
+   "kind": "extra",
+   "twin": null,
+   "k": 3,
+   "pass_k": true,
+   "passes": 3,
+   "runs": [
+    {
+     "run_id": "op-x3-full-week-2026-12-24T21-05-57-969Z-k1",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    },
+    {
+     "run_id": "op-x3-full-week-2026-12-24T21-07-02-970Z-k2",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    },
+    {
+     "run_id": "op-x3-full-week-2026-12-24T21-07-58-565Z-k3",
+     "pass": true,
+     "score": 100,
+     "cost_usd": null
+    }
+   ],
+   "at": "2026-12-24T21:08:51.833Z",
+   "agent": "trp2-operator-agent 0.5.5",
+   "model_mode": "groq"
+  }
+ ]
+}

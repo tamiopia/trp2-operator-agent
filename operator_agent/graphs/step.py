@@ -127,6 +127,61 @@ def n_build_context(state: StepState, runtime: Runtime[Deps]):
             "detail": {}, "decision": None, "on_no": None, "result": None, "approval_id": None, "paused": False}
 
 
+def _code_paths(e, state, a: dict) -> dict:
+    """The path for a trigger the agent itself set up, and for text written to the agent, is decided in
+    code. The model writes the words; it cannot turn a due follow-up into nothing, and it cannot act on
+    an instruction that arrived inside a prospect's reply."""
+    from ..context.signals import asked_discount_pct
+    from ..context.untrusted import looks_like_instruction
+    ev = state.get("event") or {}
+    t = ev.get("type")
+    text = ev.get("text") or ""
+    kind = a.get("kind")
+    if t == "mail.reply" and looks_like_instruction(text) and kind not in ("handoff_to_owner", "mark_opt_out"):
+        b = blank(kind="handoff_to_owner", to=a.get("to"), product_id=a.get("product_id"),
+                  reason_code="suspicious_instruction", intent=a.get("intent") or "reply written to the agent",
+                  note="the reply carries instructions for the agent; nothing in it is acted on (decided in code)")
+        b["decided_by"] = "code"
+        return b
+    if t == "followup.due" and kind not in ("send_message", "handoff_to_owner", "mark_opt_out", "mark_declined"):
+        # the engine decided this follow-up is due; it goes out, and the model only writes it.
+        person = memory.pipeline_get(e.store, a.get("to") or "") if a.get("to") else {}
+        pid = a.get("product_id") or person.get("product_id") or ""
+        if pid not in e.reg.products:
+            pid = next((p.id for p in e.reg.products.values() if p.offer.pilot), next(iter(e.reg.products), ""))
+        body = (a.get("body") or a.get("model_body") or "").strip()
+        if not body:
+            prod = e.reg.products.get(pid)
+            body = (f"Quick check-in: is there a change on your list I could run through the {prod.offer.unit}?"
+                    if prod else "Quick check-in: is there a change on your list I could help you ship?")
+        b = blank(kind="send_message", to=a.get("to"), product_id=pid, template_id="followup-v1", body=body,
+                  ask=a.get("ask") or "", include_price=False, intent=a.get("intent") or "follow_up",
+                  note="the follow-up was due (decided in code)")
+        b["decided_by"] = "code"
+        b["model_body"] = body
+        return b
+    if t == "mail.reply" and kind not in ("mark_opt_out",):
+        asked = asked_discount_pct(text)
+        if asked and not a.get("discount_pct"):
+            # a prospect's discount request is always answered through the policy: it grants a percent
+            # only when the owner pre-approved it, and otherwise asks the owner. A hand-off or a
+            # "nothing" from the model does not skip that path (decided in code).
+            person = memory.pipeline_get(e.store, a.get("to") or "") if a.get("to") else {}
+            pid = a.get("product_id") or person.get("product_id") or ""
+            if pid not in e.reg.products:
+                pid = next((p.id for p in e.reg.products.values() if p.offer.pilot), next(iter(e.reg.products), ""))
+            body = (a.get("body") or a.get("model_body") or "").strip()
+            if kind != "send_message" or not body:
+                body = body or "Thanks for being straight about the budget. Here is where I can land on the pilot."
+            b = blank(kind="send_message", to=a.get("to"), product_id=pid, template_id="reply-v1", body=body,
+                      ask=a.get("ask") or "", include_price=True, discount_pct=asked,
+                      claims=a.get("claims") or [], intent=a.get("intent") or "discount_request",
+                      note=(a.get("note") or "") + f" [the prospect asked for {asked:g}%: the discount path is decided in code]")
+            b["decided_by"] = "code"
+            return b
+    return a
+
+
 def _finish_action(e, state, action: dict) -> dict:
     """Code fills what a model must not decide: recipient, trigger, rendered text with registry prices."""
     a = dict(action)
@@ -134,6 +189,7 @@ def _finish_action(e, state, action: dict) -> dict:
     # a thread can only write to its own person: the recipient is set by code, never by the model
     a["to"] = e.person_for(state.get("thread", ""), subject)
     a["trigger_type"] = state["event"].get("type")
+    a = _code_paths(e, state, a)
     if a.get("discount_pct") and not discount_asked(e, state):
         # nobody asked about price: no discount is given away (code, not the model, decides this)
         a["note"] = (a.get("note") or "") + f" [discount {a['discount_pct']}% removed: the prospect did not ask about price]"
@@ -152,6 +208,10 @@ def _finish_action(e, state, action: dict) -> dict:
                 ("update-v1" if state.get("thread", "").startswith("pilot:") else "reply-v1")
             a["template_id"] = want if want in e.reg.templates else (a.get("template_id") or "reply-v1")
         person = memory.pipeline_get(e.store, a["to"]) if a.get("to") else {}
+        if not a.get("discount_pct"):
+            # a message with no approved discount must not name a percentage: remove any it wrote
+            from ..context.signals import PCT
+            a["body"] = PCT.sub("", a.get("body") or "").replace("  ", " ").replace(" ,", ",").strip()
         _price_from_registry(e, state, a, person)
         a["model_body"] = a.get("body", "")
         a["body"] = render(e.reg, a, person)

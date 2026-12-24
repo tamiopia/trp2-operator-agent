@@ -2,6 +2,10 @@
 needs no public address. One thread polls and answers the contract tools (fast); one thread drains
 the event queue (slow work). A crash loses nothing: the queue and checkpoints are on disk.
 
+The poll thread starts before the engine is imported, so `describe` is answered in about a second
+by the bootstrap (see bootstrap.py). Any other call that arrives during startup waits for the front
+door and is then answered in order.
+
   python -m operator_agent run           # uses SIMHOURS_RELAY_MCP_URL and SIMHOURS_RELAY_KEY
 """
 from __future__ import annotations
@@ -14,14 +18,53 @@ import threading
 import time
 
 from ..world.mcp import McpClient, McpError
-from .contract import INSTANCE_ID, FrontDoor
+from .bootstrap import fast_describe
+from .instance import INSTANCE_ID
+
+# FrontDoor is imported inside main(), after the poll thread starts: importing it loads the engine
+# (pydantic, and the graph on first use), which can take a second on a busy machine. That second is
+# the difference between answering the relay's first call inside its deadline and missing it.
 
 
 def log(msg: str) -> None:
     print(f"[operator {time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
-def worker_loop(fd: FrontDoor, stop: threading.Event) -> None:
+class Gate:
+    """Holds calls that arrive before the front door exists, and answers describe meanwhile."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._fd: FrontDoor | None = None
+        self._deferred: list[tuple[str, str, dict]] = []
+
+    def defer(self, mid: str, tool: str, args: dict) -> bool:
+        """True when the call was put aside for later (the front door is not ready yet)."""
+        with self._lock:
+            if self._fd is not None:
+                return False
+            if tool == "describe":
+                return False
+            self._deferred.append((mid, tool, args))
+            return True
+
+    def answer_fast(self, tool: str, args: dict):
+        with self._lock:
+            fd = self._fd
+        if fd is not None:
+            return fd.call(tool, args)
+        return fast_describe()   # only describe gets here (see defer)
+
+    def open(self, fd: "FrontDoor") -> list[tuple[str, str, dict]]:
+        with self._lock:
+            self._fd = fd
+            items, self._deferred = self._deferred, []
+        return items
+
+
+def worker_loop(fd: "FrontDoor", stop: threading.Event) -> None:
+    from ..graphs import step as _step
+    _step.DECISION_LOG = log   # each decision as one readable line in agent.log
     while not stop.is_set():
         try:
             n = fd.engine.drain(max_events=50)
@@ -32,7 +75,7 @@ def worker_loop(fd: FrontDoor, stop: threading.Event) -> None:
             time.sleep(0.05)
 
 
-def poll_loop(fd: FrontDoor, relay: McpClient, stop: threading.Event) -> None:
+def poll_loop(gate: Gate, relay: McpClient, stop: threading.Event) -> None:
     backoff = 0.5
     while not stop.is_set():
         try:
@@ -52,23 +95,29 @@ def poll_loop(fd: FrontDoor, relay: McpClient, stop: threading.Event) -> None:
             relay.call("endpoint_inbox_ack", {"message_id": mid})
         except McpError as ex:
             log(f"ack failed for {mid}: {ex}")
+        if item.get("kind") == "webhook":
+            body = item.get("body") or {}
+            if isinstance(body, str):
+                body = json.loads(body)
+            body.setdefault("type", item.get("type"))
+            body.setdefault("id", item.get("webhook_id") or mid)
+            tool, args = "deliver", body
+        else:
+            tool = item.get("tool") or item.get("name")
+            args = item.get("args") or item.get("arguments") or {}
         try:
-            if item.get("kind") == "webhook":
-                body = item.get("body") or {}
-                if isinstance(body, str):
-                    body = json.loads(body)
-                body.setdefault("type", item.get("type"))
-                body.setdefault("id", item.get("webhook_id") or mid)
-                result = fd.call("deliver", body)
-            else:
-                tool = item.get("tool") or item.get("name")
-                args = item.get("args") or item.get("arguments") or {}
-                result = fd.call(tool, args)
+            if gate.defer(mid, tool, args):
+                continue
+            t_call = time.time()
+            result = gate.answer_fast(tool, args)
             relay.call("endpoint_reply", {"message_id": mid, "output": result})
-            if item.get("tool") not in ("status",):
-                log(f"{item.get('tool') or item.get('type')} {mid} -> {json.dumps(result, default=str)[:140]}")
+            took = time.time() - t_call
+            if took > 1.0:  # the front door shares this thread with deliver
+                log(f"slow {tool} answer: {took:.1f}s")
+            if tool != "status":
+                log(f"{tool} {mid} -> {json.dumps(result, default=str)[:140]}")
         except Exception as ex:  # noqa: BLE001 - always answer, never stay silent
-            log(f"{item.get('tool')} failed: {ex}")
+            log(f"{tool} failed: {ex}")
             try:
                 relay.call("endpoint_reply", {"message_id": mid, "error": str(ex)[:300]})
             except McpError:
@@ -84,33 +133,50 @@ def main() -> int:
     mode = (os.environ.get("OPERATOR_MODEL_MODE") or "").lower()
     if mode == "offline":
         log("OPERATOR_MODEL_MODE=offline was removed: every decision comes from Groq. Remove that line from .env.")
-    from ..pi.runtime import PROVIDERS
-    if not any(cls.available() for cls in PROVIDERS.values()):
+    if not (os.environ.get("GROQ_API_KEY") or "").strip():
         log("GROQ_API_KEY is not set. The agent makes every decision with Groq (gpt-oss-120b and gpt-oss-20b), "
             "so it will not start without it. Put GROQ_API_KEY=gsk_... in .env and start it again.")
         return 2
-    fd = FrontDoor()
-    probs = fd.engine.reg.errors
-    if probs:
-        log("registry entries that failed their schema (skipped): " + "; ".join(probs))
-    from ..graphs import step as _step
-    _step.DECISION_LOG = log   # each decision as one readable line in agent.log
-    log(f"agents: {', '.join(sorted(fd.engine.reg.agents))}; registry {fd.engine.reg.version_stamp()}; "
-        f"model mode {fd.engine.pi.mode}; data {fd.engine.data}; instance {INSTANCE_ID}")
-    log("run ONE agent per relay: a second process polling the same relay gets half the events and has its own memory")
-    for a in sorted(fd.engine.reg.agents.values(), key=lambda a: a.id):
-        log(f"  {a.id:13s} -> {' -> '.join(fd.engine.pi.chain(a.model.primary, a.model.fallback))}")
     stop = threading.Event()
+
     def _term(*_):
         stop.set()
         raise SystemExit(0)  # everything is on disk (durability="sync"), so stopping here is safe
     signal.signal(signal.SIGTERM, _term)
     relay = McpClient(url, key, client_name="trp2-operator-agent", headers={"x-agent-instance": INSTANCE_ID})
+    gate = Gate()
+    # Poll first: the relay's first call gets its answer while the engine is still loading.
+    p = threading.Thread(target=poll_loop, args=(gate, relay, stop), daemon=True)
+    p.start()
+    # Read the registries now, beside the engine import, so the first describe answers from memory.
+    threading.Thread(target=fast_describe, daemon=True).start()
+    log(f"polling {url}")
+    from .contract import FrontDoor  # slow import: keep it after the first poll
+    fd = FrontDoor()
+    probs = fd.engine.reg.errors
+    if probs:
+        log("registry entries that failed their schema (skipped): " + "; ".join(probs))
+    log(f"agents: {', '.join(sorted(fd.engine.reg.agents))}; registry {fd.engine.reg.version_stamp()}; "
+        f"model mode {fd.engine.pi.mode}; data {fd.engine.data}; instance {INSTANCE_ID}")
+    log("run ONE agent per relay: a second process polling the same relay gets half the events and has its own memory")
+    for a in sorted(fd.engine.reg.agents.values(), key=lambda a: a.id):
+        log(f"  {a.id:13s} -> {' -> '.join(fd.engine.pi.chain(a.model.primary, a.model.fallback))}")
     w = threading.Thread(target=worker_loop, args=(fd, stop), daemon=True)
     w.start()
-    log(f"polling {url}")
+    for mid, tool, args in gate.open(fd):
+        try:
+            result = fd.call(tool, args)
+            relay.call("endpoint_reply", {"message_id": mid, "output": result})
+            log(f"{tool} {mid} (held during startup) -> {json.dumps(result, default=str)[:140]}")
+        except Exception as ex:  # noqa: BLE001
+            log(f"{tool} failed after startup: {ex}")
+            try:
+                relay.call("endpoint_reply", {"message_id": mid, "error": str(ex)[:300]})
+            except McpError:
+                pass
     try:
-        poll_loop(fd, relay, stop)
+        while not stop.is_set():
+            time.sleep(0.5)
     except (KeyboardInterrupt, SystemExit):
         pass
     stop.set()

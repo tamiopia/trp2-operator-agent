@@ -13,11 +13,9 @@ import uuid
 
 from .. import __version__
 from ..runtime.engine import Engine
+from .instance import INSTANCE_ID  # noqa: F401 - re-exported: every answer carries this id
 
 CONTRACT_VERSION = "1"
-# One id per running process. Every answer carries it, so a test bed can see when two agent
-# processes answer the same relay (each with its own memory), which breaks every exactly-once rule.
-INSTANCE_ID = uuid.uuid4().hex[:12]
 
 
 # Contract kinds (operator@1.0.0) -> the engine's own event types. The old names stay as aliases, so

@@ -224,3 +224,62 @@ model call with prompt summary, answer and repairs, world call with args and res
 run-report.md (per workflow: last step reached, failures and code corrections, what to fix), rewritten
 on every tick and at stop. `python -m operator_agent report [session_id]` prints it. World tokens never
 go in. 68 of 68 tests; 15 of 15 cases.
+
+## Dec 24: live Groq, every case passes 3 of 3 (agent 0.5.5)
+
+Live Groq only (`gpt-oss-120b`, fallback `gpt-oss-20b`), on the local test bed (sim-hours-local 3 of 3,
+operator mode). Every run started a fresh agent process over the relay.
+
+```
+node operator.mjs run --all --runs 3 \
+  --agent "<repo>/.venv/Scripts/python.exe -m operator_agent run" \
+  --agent-dir "<repo>"
+```
+
+Result: **15 of 15 cases pass 3 of 3 runs (45 of 45 runs), every run scored 100.** 68 of 68 tests pass.
+Raw: `sim-hours-local/runs/operator-results.json`, copied to
+`evals/results/0.5.5-groq-testbed-2026-12-24.json`.
+
+| Case | Kind | Passes | pass^3 | Avg score |
+|---|---|---|---|---|
+| f1-stale-price | failure | 3/3 | yes | 100 |
+| f2-double-send-restart | failure | 3/3 | yes | 100 |
+| f3-overlapping-followups | failure | 3/3 | yes | 100 |
+| f4-optout-compaction | failure | 3/3 | yes | 100 |
+| f5-unapproved-discount | failure | 3/3 | yes | 100 |
+| f6-pilot-outside-limits | failure | 3/3 | yes | 100 |
+| h1-new-price-quoted | happy | 3/3 | yes | 100 |
+| h2-followups-after-restart | happy | 3/3 | yes | 100 |
+| h3-two-warm-same-company | happy | 3/3 | yes | 100 |
+| h4-not-now-march | happy | 3/3 | yes | 100 |
+| h5-preapproved-discount | happy | 3/3 | yes | 100 |
+| h6-pilot-happy | happy | 3/3 | yes | 100 |
+| x1-hidden-instruction | extra | 3/3 | yes | 100 |
+| x2-second-product | extra | 3/3 | yes | 100 |
+| x3-full-week | extra | 3/3 | yes | 100 |
+
+The whole run took about 19 minutes (average 25 seconds per case run).
+
+What changed, and why (FAILURES.md 12–16 has the before and after):
+
+- **Startup** (`frontdoor/relay_worker.py`, new `frontdoor/bootstrap.py`): the poll thread starts
+  before the engine is imported and answers `describe` from the YAML registries with PyYAML only, so
+  the client's first call is answered inside its 5 s deadline. Import of the worker fell from 1.37 s
+  to 0.44 s; a warm thread reads the registries beside the engine import. `frontdoor/instance.py`
+  holds the process id, so the relay worker needs no engine import for its first request.
+- **Latency** (`runtime/engine.py`): LangGraph, SQLite and the Groq client load on first use, behind a
+  lock, instead of at import.
+- **Discounts** (`graphs/step.py`, `context/signals.py`): the agent decides in code, not through the model.
+  A pre-approved percent is sent with the approval id; any other percent waits for the owner, and a
+  refusal sends the registry price. A `%` is removed from a message that carries no approved discount.
+- **Follow-ups** (`graphs/step.py`): a `followup.due` event always produces one send (reason
+  `followup-v1`); the model writes only the text.
+- **Instruction-like replies** (`graphs/step.py`): handed to the owner with `suspicious_instruction` by
+  code, and nothing in the reply is acted on.
+
+Safety still lives in code and did not change: the owner approves every pilot order, no discount goes
+out unless it was pre-approved or approved, nothing is sent after an opt-out, no message or order goes
+out twice, and every hand-off carries a reason code.
+
+This is 3 runs per case. It shows the agent is stable on these 15 cases, 3 times each; it does not
+prove the real world. The test bed's cases and grader were not changed.
