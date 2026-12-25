@@ -7,6 +7,7 @@ and input schema. tools-map.json is only the fallback, used when tools/list can'
 from __future__ import annotations
 
 import itertools
+import re
 import json
 import os
 import urllib.error
@@ -168,6 +169,8 @@ NEEDS: dict[str, dict] = {
     "discount_request": dict(known=[], mode="write", groups=[{"discount"}, {"request", "register", "ask"}],
                              props={"discount_pct", "lead_id"}),
     "owner_policy_apply": dict(known=[], mode="write", groups=[{"policy"}, {"apply", "update", "set"}]),
+    "channel_list": dict(known=[], mode="read", groups=[{"channel"}, {"list", "all"}], avoid={"inbox", "metric"}),
+    "channel_inbox": dict(known=[], mode="read", groups=[{"channel", "mail", "message"}, {"inbox", "received", "incoming"}]),
     "inbound_record": dict(known=[], mode="write", groups=[{"inbound"}, {"record", "log", "contact", "message"}],
                            props={"person_id", "lead_id", "note"}),
 }
@@ -294,7 +297,7 @@ def map_world_tools(tools: list[dict], fallback: dict) -> tuple[dict, list[str],
 # ---------------------------------------------------------------------------- argument fitting
 ALIASES = [
     {"lead_id", "lead", "prospect_id"},
-    {"person_id", "contact_id", "person", "prospect_person_id"},
+    {"person_id", "contact_id", "person", "prospect_person_id", "persona_id"},
     {"to", "recipient", "recipients", "email", "address", "to_email"},
     {"body", "text", "message", "content", "message_text"},
     {"slot", "slot_id", "start", "time", "slot_start"},
@@ -325,6 +328,12 @@ def fit_args(tool: dict | None, wanted: dict) -> dict:
 
 
 def _coerce(val, spec: dict, name: str):
+    enum = spec.get("enum")
+    if isinstance(enum, list) and enum and val not in enum:
+        low = str(val).lower()
+        val = next((e for e in enum if str(e).lower() == low), None) or \
+            next((e for e in enum if low in str(e).lower() or str(e).lower() in low), None) or enum[0]
+        return val
     t = spec.get("type")
     if isinstance(t, list):
         t = next((x for x in t if x != "null"), None)
@@ -356,18 +365,33 @@ WORLD_ORDER_EXTRAS = {"lead_id", "person_id", "start_week", "approval_id", "pric
 RETRYABLE = ("service_unavailable", "unavailable", "http 503", "http 502", "http 504", "timed out", "temporarily")
 
 
-def _items(raw, *keys):
-    """The list inside a world answer: the answer itself, or its first list-valued field."""
+def _items(raw, *keys, depth: int = 0):
+    """The list inside a world answer: the answer itself, its named or first list-valued field, a
+    dict of records keyed by id, or the same one level down ({"result": {"leads": [...]}})."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (ValueError, TypeError):
+            return []
     if isinstance(raw, list):
         return raw
     if not isinstance(raw, dict):
         return []
     for k in keys:
-        if isinstance(raw.get(k), list):
-            return raw[k]
+        v = raw.get(k)
+        if isinstance(v, list):
+            return v
+        if isinstance(v, dict) and v and all(isinstance(x, dict) for x in v.values()):
+            return [{"id": kk, **x} for kk, x in v.items()]       # {"L-1": {...}, "L-2": {...}}
     for v in raw.values():
         if isinstance(v, list) and (not v or isinstance(v[0], dict)):
             return v
+    if depth < 2:
+        for v in raw.values():
+            if isinstance(v, (dict, str)):
+                got = _items(v, *keys, depth=depth + 1)
+                if got:
+                    return got
     return []
 
 
@@ -428,6 +452,7 @@ class McpWorld(World):
         self.people: dict[str, dict] = {}       # person id -> {lead_id, email, name, company}
         self.session: dict = {}                 # start_session fields the adapter needs (owner, products)
         self.retry_sleep = 0.5
+        self.person_lookup = None               # set by the engine: its own card for a person (inbound mail)
         self._want_discovery = discover and tools_map is None   # done on the first world call (session start)
 
     # ------------------------------------------------------------------ discovery
@@ -519,6 +544,11 @@ class McpWorld(World):
 
     # ------------------------------------------------------------------ who is who
     def _person(self, person_id: str) -> dict:
+        if person_id not in self.people and self.person_lookup:
+            row = self.person_lookup(person_id) or {}
+            if row.get("email") or row.get("lead_id"):
+                return {"lead_id": row.get("lead_id"), "email": row.get("email"), "name": row.get("name"),
+                        "company": row.get("company_name"), "world_id": row.get("world_person_id")}
         if person_id not in self.people and self.has("pipeline_list") and "pipeline_list" not in self.legacy:
             try:
                 self.pipeline_list()
@@ -532,6 +562,7 @@ class McpWorld(World):
     def _who(self, person_id: str) -> dict:
         p = self._person(person_id)
         email = p.get("email")
+        person_id = p.get("world_id") or person_id     # the world's own id for someone we keyed differently
         return {"person_id": person_id, "lead_id": p.get("lead_id") or person_id, "email": email,
                 "to": email or person_id, "recipient": email or person_id, "contact_id": person_id,
                 "attendees": [email or person_id], "client_name": p.get("company"), "name": p.get("name")}
@@ -596,7 +627,7 @@ class McpWorld(World):
                              "name": _first(L, "contact_name", "person_name", "name"),
                              "email": _first(L, "email", "contact_email"), "role": _first(L, "role", "title", "contact_role")}]
             for c in contacts:
-                pid = str(_first(c, "person_id", "id", "contact_id") or lid)
+                pid = re.sub(r"[^A-Za-z0-9_-]+", "_", str(_first(c, "person_id", "persona_id", "id", "contact_id") or lid)).strip("_")
                 dnc = bool(c.get("opted_out") or L.get("opted_out") or c.get("do_not_contact") or stage in ("opted_out", "do_not_contact"))
                 people.append({"id": pid, "name": _first(c, "name", "full_name") or cname, "role": _first(c, "role", "title"),
                                "company_id": lid, "email": _first(c, "email", "address"), "lead_id": lid, "do_not_contact": dnc,
@@ -609,8 +640,70 @@ class McpWorld(World):
                         {**self._who(person_id), "stage": stage, "reason": note or f"moved to {stage}", "idempotency_key": key})
 
     def mail_send(self, to, subject, body, key, meta):
-        return self._do("mail_send", {"to": to, "subject": subject, "body": body, "idempotency_key": key, "meta": meta},
-                        {**self._who(to), "subject": subject, "body": body, "channel": "email", "idempotency_key": key, "meta": meta})
+        self._ensure()          # tools/list first: which shape this world takes depends on it
+        if "mail_send" in self.legacy:
+            return self._call("mail_send", {"to": to, "subject": subject, "body": body, "idempotency_key": key, "meta": meta})
+        tool = self._tool("mail_send") or {}
+        props = _props(tool)
+        who = self._who(to)
+        wanted = {**who, "subject": subject, "body": body, "channel": "email", "idempotency_key": key, "meta": meta,
+                  "format": "email", "evidence_refs": [c for c in (meta or {}).get("claims") or [] if isinstance(c, str)] or None}
+        if "channel_id" in props or "channel" in props:
+            ch = self.pick_channel()
+            wanted["channel_id"] = ch.get("id")
+            if ch.get("kind"):
+                wanted["channel"] = ch["kind"]
+            if ch.get("kind") and "mail" not in ch["kind"]:
+                wanted["to"] = who["person_id"]     # a non-mail channel addresses the person, not an address
+        if "payload" in props:
+            t = (props["payload"] or {}).get("type")
+            wanted["payload"] = body if t == "string" else {"subject": subject, "body": body, "text": body}
+        for k in list(props):
+            if any(w in k.lower() for w in ("boost", "spend", "budget", "bid", "promote", "sponsor")):
+                wanted[k] = None                    # outreach never spends money (paid boosts stay off)
+        r = self._call("mail_send", self._fit("mail_send", wanted))
+        if isinstance(r, dict) and not r.get("message_id"):
+            m = r.get("message") if isinstance(r.get("message"), dict) else {}
+            r = {**r, "message_id": _first(m, "message_id", "id") or _first(r, "id", "send_id", "delivery_id")}
+        return r
+
+    def pick_channel(self) -> dict:
+        """The outbound channel for one-to-one prospect mail, from the world's channel list: email
+        first, then a direct-message channel (LinkedIn), never a public posting channel
+        (YouTube, Instagram, X). OPERATOR_CHANNEL_ID overrides. Read once per run."""
+        if getattr(self, "_channel", None):
+            return self._channel
+        env = os.environ.get("OPERATOR_CHANNEL_ID")
+        if env:
+            self._channel = {"id": env, "kind": env.lower()}
+            return self._channel
+        items = []
+        if self.has("channel_list"):
+            try:
+                items = _items(self._call("channel_list", self._fit("channel_list", {})), "channels", "items", "results")
+            except Exception as ex:  # noqa: BLE001
+                self._trace("world_error", tool=self.m.get("channel_list"), error=str(ex)[:200])
+        best, best_sc = None, -99
+        for c in items:
+            if isinstance(c, str):
+                c = {"id": c}
+            if not isinstance(c, dict):
+                continue
+            cid = _first(c, "channel_id", "id", "name", "kind")
+            words = _words(json.dumps(c, default=str))
+            sc = 0
+            sc += 6 if words & {"email", "mail", "inbox"} else 0
+            sc += 3 if words & {"linkedin", "dm", "inmail", "direct"} else 0
+            sc -= 8 if words & {"youtube", "instagram", "x", "twitter", "tiktok", "facebook", "public", "post", "video"} else 0
+            sc -= 8 if (c.get("enabled") is False or c.get("active") is False or str(c.get("status", "")).lower() in ("disabled", "paused")) else 0
+            if cid and sc > best_sc:
+                kind = str(_first(c, "kind", "type", "channel", "name") or cid).lower()
+                best, best_sc = {"id": cid, "kind": kind, "raw": c}, sc
+        self._channel = best if best and best_sc >= 0 else {"id": "email", "kind": "email"}
+        self._trace("world_channel", picked=self._channel.get("id"), kind=self._channel.get("kind"),
+                    listed=[_first(c, "channel_id", "id", "name") if isinstance(c, dict) else c for c in items][:20])
+        print(f"[operator] outbound channel: {self._channel.get('id')} ({self._channel.get('kind')}) of {len(items)} listed", flush=True)
+        return self._channel
 
     def mail_find(self, key):
         if not self.has("mail_find"):
@@ -620,6 +713,8 @@ class McpWorld(World):
 
     def calendar_slots(self, person_id):
         owner = self.session.get("owner_id") or os.environ.get("OPERATOR_OWNER_ID")
+        if not owner and "owner" in ((self._tool("calendar_slots") or {}).get("inputSchema", {}).get("required") or []):
+            owner = "owner"     # the field is required and nobody named the owner: the generic name
         r = self._do("calendar_slots", {"person_id": person_id}, {**self._who(person_id), "owner": owner})
         if "calendar_slots" in self.legacy and isinstance(r, dict):
             return r.get("slots", [])
@@ -714,6 +809,7 @@ class McpWorld(World):
         return self._call("inbound_record", self._fit("inbound_record", {**self._who(person_id), "note": note, "idempotency_key": key}))
 
     def delivery_submit(self, order, key):
+        self._ensure()          # tools/list first: which shape this world takes depends on it
         if "delivery_submit_order" in self.legacy:
             return self._call("delivery_submit_order", {**{k: v for k, v in order.items() if k not in WORLD_ORDER_EXTRAS},
                                                         "idempotency_key": key})

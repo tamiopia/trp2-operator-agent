@@ -134,3 +134,48 @@ class FakeMarket:
 
     def names(self, tool):
         return [a for n, a in self.calls if n == tool]
+
+
+def live_tools():
+    """The tool list the live market run showed (Dec 25): teamchat_* approvals, policy_* pages,
+    ask_person(persona_id), and world_channel_* for outbound."""
+    ren = {"approvals_post": "teamchat_post", "approvals_get_approval": "teamchat_get_approval",
+           "approvals_request_approval": "teamchat_request_approval", "owner_brief_list": "policy_list",
+           "owner_brief_read": "policy_read"}
+    out = []
+    for t in copy.deepcopy(TOOLS):
+        t["name"] = ren.get(t["name"], t["name"])
+        out.append(t)
+    send = _t("world_channel_send", "Send on one outbound channel",
+              ["boost_cents", "campaign_id", "channel_id", "evidence_refs", "format", "idempotency_key", "payload", "to"],
+              "reversible", ["channel_id", "idempotency_key"])
+    send["inputSchema"]["properties"]["payload"] = {"type": "object"}
+    send["inputSchema"]["properties"]["boost_cents"] = {"type": "integer"}
+    send["inputSchema"]["properties"]["format"] = {"type": "string", "enum": ["email", "post", "dm"]}
+    out += [send,
+            _t("world_channel_list", "The outbound channels", [], "read"),
+            _t("world_channel_inbox", "Messages received on a channel", ["channel_id"], "read"),
+            _t("world_channel_metrics", "Traction by channel", [], "read"),
+            _t("ask_person", "Ask a persona a question", ["persona_id", "question"], "reversible", ["persona_id", "question"]),
+            _t("view", "The current view", [], "read")]
+    return out
+
+
+class LiveMarket(FakeMarket):
+    def __init__(self, **kw):
+        super().__init__(tools=live_tools(), **kw)
+        self.approvals_tool = "teamchat_request_approval"
+
+    def _answer(self, name, a):
+        ren = {"teamchat_request_approval": "approvals_request_approval", "teamchat_get_approval": "approvals_get_approval",
+               "policy_list": "owner_brief_list", "policy_read": "owner_brief_read"}
+        if name == "crm_list_leads":     # records keyed by id, one level down
+            return {"result": {"leads": {k: {kk: vv for kk, vv in v.items() if kk != "lead_id"} for k, v in self.leads.items()}}}
+        if name == "world_channel_list":
+            return {"channels": [{"channel_id": "ch_youtube", "kind": "youtube"}, {"channel_id": "ch_email", "kind": "email"},
+                                 {"channel_id": "ch_linkedin", "kind": "linkedin"}]}
+        if name == "world_channel_send":
+            return {"send_id": f"S-{len(self.calls)}", "accepted": True}
+        if name == "ask_person":
+            return {"answer": "No pilots during the last week of the month."}
+        return super()._answer(ren.get(name, name), a)
