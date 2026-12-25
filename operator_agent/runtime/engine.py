@@ -83,6 +83,14 @@ class Engine:
         self._world = world
         self.busy = False
         self.recovering = self.queue.working_at_start() > 0   # status says "restarting" until those are done
+        # status() must answer in milliseconds from any thread, whatever the worker holds: it reads only
+        # this snapshot (refreshed by the worker after each event) and plain in-memory flags, never a
+        # lock or the database the worker uses.
+        self.killed_flag = self.control.killed()
+        self._snap_lock = threading.Lock()   # guards only the dict swap below; never held during I/O
+        self._snap = {"queued": self.queue.size(), "in_flight": self.queue.in_flight(),
+                      "memory_version": int(self.control.get("events_done", "0") or 0)}
+        self.refresh_snapshot()
         self.work_lock = threading.Lock()
         self.shadow = shadow_mode()
 
@@ -510,7 +518,45 @@ class Engine:
 
     # ------------------------------------------------------------------ the front door's two halves
     def enqueue(self, ev: dict) -> bool:
-        return self.queue.put(ev)
+        fresh = self.queue.put(ev)
+        if fresh:
+            self._snap_enqueued(ev["id"])
+        return fresh
+
+    def set_killed(self, on: bool) -> None:
+        self.killed_flag = bool(on)               # the fast flag first: status shows it at once
+        self.control.set("kill", "1" if on else "0")
+
+    def refresh_snapshot(self) -> None:
+        """Worker side: read the queue, outbox and costs once and keep the answer for status()."""
+        try:
+            snap = {"queued": self.queue.size(), "in_flight": self.queue.in_flight(),
+                    "memory_version": int(self.control.get("events_done", "0") or 0),
+                    "messages_sent": self.outbox.count("send_message"), "orders": self.outbox.count("submit_order"),
+                    "approvals_requested": self.outbox.count("approval_request"), "errors": len(self.queue.errors()),
+                    "held_for_model": self.queue.held(),
+                    "model_cost_usd": round(self._pi.spent_total(), 6) if self._pi is not None else 0.0,
+                    "last_model_error": json.loads(self.control.get("last_model_error") or "null"),
+                    "virtual_now": self.control.get("vnow_hint") or None, "at": time.time()}
+            if self._store is not None:   # never opens the store just for status
+                snap["pending_approvals"] = len(self.pending_approvals())
+        except Exception as ex:  # noqa: BLE001 - a busy database keeps the last snapshot
+            self.tracer.step(node="status_snapshot_skipped", error=str(ex)[:200])
+            return
+        with self._snap_lock:
+            self._snap = {**self._snap, **snap}
+
+    def _snap_enqueued(self, eid: str) -> None:
+        with self._snap_lock:
+            fl = list(self._snap.get("in_flight") or [])
+            if eid not in fl and len(fl) < 50:
+                fl.append(eid)
+            self._snap = {**self._snap, "queued": int(self._snap.get("queued") or 0) + 1, "in_flight": fl}
+
+    def status_fast(self) -> dict:
+        """No lock the worker can hold, no database: answers in microseconds."""
+        snap = self._snap
+        return {**snap, "busy": self.busy, "killed": self.killed_flag, "recovering": self.recovering, "version": __version__}
 
     def drain(self, max_events: int = 10_000) -> int:
         n = 0
@@ -524,16 +570,20 @@ class Engine:
                     self.handle(ev)
                 self.queue.finish(ev["id"])
                 self.control.set("events_done", str(self.memory_version() + 1))
+                self.refresh_snapshot()
             except Exception as ex:  # noqa: BLE001 - one bad event must not stop the worker
                 import traceback
                 self.tracer.step(node="error", event_id=ev.get("id"), error=f"{type(ex).__name__}: {ex}",
                                  tb=traceback.format_exc()[-1500:])
                 self.queue.finish(ev["id"], error=f"{type(ex).__name__}: {ex}")
+                self.refresh_snapshot()
             finally:
                 self.busy = False
             n += 1
         if self.recovering and self.queue.size() == 0:
             self.recovering = False
+        if n:
+            self.refresh_snapshot()
         return n
 
     def handle(self, ev: dict) -> None:
@@ -545,7 +595,7 @@ class Engine:
         if t == "approval.decided":
             return self._approval(ev)
         if t == "control.resume":
-            self.control.set("kill", "0")
+            self.set_killed(False)
             from langgraph.types import Command
             for it in self.store.search(("killed_threads",), limit=500):
                 snap = self.graph.get_state(self.cfg(it.key))

@@ -43,7 +43,7 @@ class Gate:
         with self._lock:
             if self._fd is not None:
                 return False
-            if tool == "describe":
+            if tool in ("describe", "status"):
                 return False
             self._deferred.append((mid, tool, args))
             return True
@@ -53,7 +53,9 @@ class Gate:
             fd = self._fd
         if fd is not None:
             return fd.call(tool, args)
-        return fast_describe()   # only describe gets here (see defer)
+        if tool == "status":     # still loading: say so at once, never wait for the engine
+            return {"state": "restarting", "in_flight": [], "memory_version": 0}
+        return fast_describe()   # only describe and status get here (see defer)
 
     def open(self, fd: "FrontDoor") -> list[tuple[str, str, dict]]:
         with self._lock:
