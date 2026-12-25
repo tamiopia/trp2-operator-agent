@@ -359,6 +359,15 @@ def _coerce(val, spec: dict, name: str):
     return val
 
 
+def _thin_lead(L: dict) -> bool:
+    """A lead row worth reading in detail: it names no contact and not even its company (a row that
+    already names the company and its size gives what the agent uses; each detail read is a slow round trip)."""
+    if any(L.get(k) for k in ("email", "contact_email", "contacts", "people", "person_id", "contact")):
+        return False
+    return not (any(L.get(k) for k in ("company", "company_name", "client_name", "organization", "account", "name"))
+                and any(L.get(k) for k in ("size", "company_size", "employees", "team_size", "headcount")))
+
+
 def wants_cents(tool: dict | None, field: str) -> bool:
     """True when a money field is in cents (its name or description says so)."""
     spec = _props(tool or {}).get(field) or {}
@@ -622,16 +631,46 @@ class McpWorld(World):
             return raw
         return self._normalize_leads(raw)
 
+    def _prefetch_leads(self, leads: list) -> None:
+        """Lead details read all at once (a slow world answers each in seconds): each thin lead not yet
+        cached is fetched on its own thread, and the answers go into the lead cache."""
+        cache = self.__dict__.setdefault("_lead_cache", {})
+        todo = []
+        for n, L in enumerate(leads):
+            if not isinstance(L, dict):
+                continue
+            lid = str(_first(L, "lead_id", "id", "prospect_id") or f"lead-{n}")
+            thin = _thin_lead(L)
+            if thin and lid not in cache:
+                todo.append(lid)
+        if len(todo) < 2 or not self.has("lead_get"):
+            return
+        from concurrent.futures import ThreadPoolExecutor
+
+        def one(lid):
+            try:
+                d = self._call("lead_get", self._fit("lead_get", {"lead_id": lid, "id": lid}))
+                return lid, (d.get("lead", d) if isinstance(d, dict) else {}), None
+            except Exception as ex:  # noqa: BLE001
+                return lid, None, ex
+        with ThreadPoolExecutor(max_workers=min(6, len(todo))) as pool:
+            for lid, d, ex in pool.map(one, todo):
+                if ex is not None:
+                    self._trace("world_error", tool=self.m.get("lead_get"), error=str(ex)[:200])
+                elif isinstance(d, dict):
+                    cache[lid] = {k: v for k, v in d.items() if k not in ("stage", "status", "updated_min")}
+
     def _normalize_leads(self, raw) -> dict:
         """A lead list (any common shape) -> the agent's {companies, people}: one company per lead, its
         contacts as people (or the lead itself as one person when it lists none)."""
         companies, people = [], []
         leads = _items(raw, "leads", "items", "results", "data", "prospects")
+        self._prefetch_leads(leads[:80])
         for n, L in enumerate(leads[:200]):
             if not isinstance(L, dict):
                 L = {"lead_id": str(L)}
             lid = str(_first(L, "lead_id", "id", "prospect_id") or f"lead-{n}")
-            thin = not any(L.get(k) for k in ("email", "contact_email", "contacts", "people", "person_id", "contact"))
+            thin = _thin_lead(L)
             cache = self.__dict__.setdefault("_lead_cache", {})
             if thin and n < 80 and self.has("lead_get") and lid not in cache:
                 try:
@@ -816,7 +855,8 @@ class McpWorld(World):
         owner = self.session.get("owner_id") or os.environ.get("OPERATOR_OWNER_ID")
         if not owner and "owner" in ((self._tool("calendar_slots") or {}).get("inputSchema", {}).get("required") or []):
             owner = "owner"     # the field is required and nobody named the owner: the generic name
-        r = self._do("calendar_slots", {"person_id": person_id}, {**self._who(person_id), "owner": owner})
+        who = self._who(person_id) if person_id else {}
+        r = self._do("calendar_slots", {"person_id": person_id}, {**who, "owner": owner})
         if isinstance(r, dict) and isinstance(r.get("owner"), str) and r["owner"] != owner:
             self.owner_id = r["owner"]        # the world names its owner: used from now on
             self.session["owner_id"] = r["owner"]
@@ -876,8 +916,12 @@ class McpWorld(World):
         return self._call("approval_record", self._fit("approval_record", {**rec, "idempotency_key": key}))
 
     def ask_person(self, person_id, question, key):
+        # someone we don't know as a lead (the owner, the owner's people) is asked by their own id, with no
+        # lead-list lookup first: that lookup is slow and would hold the question up
+        known = person_id in self.people or bool(self.person_lookup and (self.person_lookup(person_id) or {}).get("lead_id"))
+        who = self._who(person_id) if known else {"person_id": person_id, "persona_id": person_id, "contact_id": person_id}
         return self._do("ask_person", {"person_id": person_id, "question": question, "idempotency_key": key},
-                        {**self._who(person_id), "question": question, "idempotency_key": key})
+                        {**who, "question": question, "idempotency_key": key})
 
     def owner_notify(self, kind, text, key):
         wanted = {"kind": kind, "text": text, "idempotency_key": key}

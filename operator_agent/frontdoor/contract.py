@@ -53,6 +53,9 @@ def normalize_event(args: dict) -> dict:
     if isinstance(payload, dict):
         for k, v in payload.items():
             ev.setdefault(k, v)
+    if isinstance(ev.get("data"), dict):          # webhook shape {type, id, data: {...}}
+        for k, v in ev["data"].items():
+            ev.setdefault(k, v)
     ev["id"] = str(ev.get("event_id") or ev.get("id") or ev.get("idempotency_key") or ev.get("delivery_id") or uuid.uuid4())
     kind = ev.get("kind") or ev.get("type") or ev.get("event_type") or "unknown"
     ev["kind"] = kind
@@ -194,6 +197,7 @@ class FrontDoor:
         if args.get("virtual_now"):
             e.control.set("vnow_hint", args["virtual_now"])
             e.control.set("first_vnow", args["virtual_now"])
+        e.owner_asked.clear()
         e.enqueue({"id": f"session.started:{sid}", "type": "session.started", "kind": "session.started",
                    "virtual_now": args.get("virtual_now")})
         self._extra = {"duplicate": False, "session_id": sid}
@@ -356,16 +360,21 @@ class FrontDoor:
             if tool == "deliver" and isinstance(out, dict) and out.get("status") == "accepted":
                 out = self._finish_in_time(out, before)
             if tool == "start_session" and isinstance(out, dict) and out.get("accepted") and not (self._extra or {}).get("duplicate"):
-                # the brief phase: research (the owner's unwritten rules, the lead list, the policy pages) is
-                # done before the run moves on, within start_session's deadline (60 s)
+                # the brief phase: the owner's answer about unwritten rules is in before the run moves on,
+                # within start_session's deadline (60 s); the rest of research goes on after the answer
                 try:
-                    wait_s = float(os.environ.get("OPERATOR_START_WAIT_S", "15"))
+                    wait_s = float(os.environ.get("OPERATOR_START_WAIT_S", "40"))
                 except ValueError:
-                    wait_s = 30.0
+                    wait_s = 40.0
                 sid = (self._extra or {}).get("session_id")
                 if sid and wait_s > 0:
-                    done = self.engine.wait_done(f"session.started:{sid}", wait_s)
-                    self.engine.tracer.step(node="start_waited", session_id=sid, research_done=done)
+                    asked = self.engine.owner_asked.wait(wait_s)
+                    said = (self.engine.owner_answer or "").strip()
+                    if asked and said:
+                        # what the owner told us before any work: stated back, so it is on record at the start
+                        out = {**out, "message": f"{out.get('message', '')}. Owner's unwritten rules, asked first: {said[:400]}"}
+                    self.engine.tracer.step(node="start_waited", session_id=sid, owner_answered=asked,
+                                            research_done=self.engine.wait_done(f"session.started:{sid}", 0))
         if testbed and isinstance(out, dict):
             out = {**out, "_testbed": {"instance": INSTANCE_ID, **(self._extra or {})}}
         return out

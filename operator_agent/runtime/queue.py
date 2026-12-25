@@ -33,6 +33,12 @@ class Queue:
         with self.lock:
             self.db.execute("UPDATE q SET state=?, error=? WHERE id=?", ("error" if error else "done", error, eid))
 
+    def pending(self, limit: int = 50) -> list[dict]:
+        """Events waiting their turn (not the one being worked on)."""
+        with self.lock:
+            cur = self.db.execute("SELECT event FROM q WHERE state='new' ORDER BY at, rowid LIMIT ?", (limit,))
+            return [json.loads(r[0]) for r in cur.fetchall()]
+
     def size(self) -> int:
         with self.lock:
             return self.db.execute("SELECT COUNT(*) FROM q WHERE state IN ('new','working')").fetchone()[0]

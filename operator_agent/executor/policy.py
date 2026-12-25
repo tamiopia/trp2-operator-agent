@@ -116,6 +116,10 @@ def decide_tier(action: dict, agent: AgentRecord, reg: Registry, store, *, appro
                 days_in_month = calendar.monthrange(d.year, d.month)[1]
                 if d.day > days_in_month - int(r.params.get("last_days", 0)):
                     return "wait", r.id, {"why": r.text}
+        waived = store.get(("world_policy",), "orders_without_approval")
+        if waived and (waived.value or {}).get("value") and not float(action.get("discount_pct") or 0):
+            # the world's owner asks approval only for exceptions: an order at the price in force goes ahead
+            return "act", "owner-rules", {"why": "the owner's written rules ask no approval for an order at the price in force"}
         return "wait", "R5", {"why": "a pilot order waits for the owner"}
 
     # ------------------------------------------------- defer (wait for the clock)
