@@ -427,7 +427,7 @@ def load_world_token(data_dir) -> dict:
     return {}
 
 
-def _short(x, n: int = 300):
+def _short(x, n: int = 3000):
     """A world call's args or result for the run log: tokens never, long text cut."""
     try:
         s = json.dumps(x, default=str)
@@ -492,6 +492,12 @@ class McpWorld(World):
             if loud:
                 import sys
                 print(f"[operator] WORLD TOOL MISSING: nothing in the world's tools/list fits '{logical}'", file=sys.stderr, flush=True)
+
+    def money_in_cents(self) -> bool:
+        """True when the world's own money fields are in cents (any tool has a *_cents field), so a
+        bare amount it asks for is read the same way."""
+        self._ensure()
+        return any(k.lower().endswith("_cents") for t in self.tools.values() for k in _props(t))
 
     def has(self, logical: str) -> bool:
         self._ensure()
@@ -596,6 +602,7 @@ class McpWorld(World):
                 page = {"error": str(ex)[:200]}
             txt = json.dumps(page, default=str)
             self.brief_text += "\n" + txt
+            self._trace("policy_page", page_id=pid, text=txt[:8000])
             self.world_evidence |= set(re.findall(r"\bev-[a-z0-9][a-z0-9-]*", txt))
             pages.append({"id": pid, "title": _first(it, "title", "name") if isinstance(it, dict) else None,
                           "updated": _first(it, "updated_at", "updated", "last_updated") if isinstance(it, dict) else None,
@@ -620,13 +627,17 @@ class McpWorld(World):
                 L = {"lead_id": str(L)}
             lid = str(_first(L, "lead_id", "id", "prospect_id") or f"lead-{n}")
             thin = not any(L.get(k) for k in ("email", "contact_email", "contacts", "people", "person_id", "contact"))
-            if thin and n < 80 and self.has("lead_get"):
+            cache = self.__dict__.setdefault("_lead_cache", {})
+            if thin and n < 80 and self.has("lead_get") and lid not in cache:
                 try:
                     d = self._call("lead_get", self._fit("lead_get", {"lead_id": lid, "id": lid}))
                     d = d.get("lead", d) if isinstance(d, dict) else {}
+                    cache[lid] = {k: v for k, v in d.items() if k not in ("stage", "status", "updated_min")}
                     L = {**d, **{k: v for k, v in L.items() if v is not None}}
                 except Exception as ex:  # noqa: BLE001
                     self._trace("world_error", tool=self.m.get("lead_get"), error=str(ex)[:200])
+            elif lid in cache:     # a lead read once: its details again, with the list's fresh stage
+                L = {**cache[lid], **{k: v for k, v in L.items() if v is not None}}
             comp = L.get("company") if isinstance(L.get("company"), dict) else {}
             cname = _first(L, "company_name", "client_name", "organization", "account") or _first(comp, "name") or \
                 (L.get("company") if isinstance(L.get("company"), str) else None) or _first(L, "name") or lid
@@ -812,7 +823,8 @@ class McpWorld(World):
     def approval_request(self, item, key):
         tool = self._tool("approval_request")
         usd = item.get("amount_usd")
-        amount = None if usd is None else (round(float(usd) * 100) if wants_cents(tool, "amount") else round(float(usd), 2))
+        cents = wants_cents(tool, "amount") or self.money_in_cents()
+        amount = None if usd is None else (round(float(usd) * 100) if cents else round(float(usd), 2))
         reason = " | ".join(str(x) for x in (item.get("action"), item.get("why_it_waits"), item.get("rule"),
                                               (item.get("exact_text") or "")[:400]) if x)
         subj = item.get("subject") or item.get("order_id") or item.get("lead_id") or item.get("to") or item.get("rule") or key
@@ -856,17 +868,28 @@ class McpWorld(World):
         A channel_unknown answer moves on to the next name (each with its own idempotency key)."""
         learned = getattr(self, "_chan_ok", {})
         self._chan_ok = learned
+        bad = self.__dict__.setdefault("_chan_bad", set())
         tags = list(dict.fromkeys(re.findall(r"#([a-z0-9][a-z0-9_-]{1,40})", self.brief_text.lower())))
-        tags.sort(key=lambda t: -sum(1 for w in prefer if w in t))
+        # channels the world lists that belong to no one person (team or owner channels)
+        team = []
+        for c in self._channels():
+            own = str(_first(c, "owner", "owner_id") or "")
+            if own.startswith("person:"):
+                continue
+            words = _words(json.dumps(c, default=str))
+            if words & {"chat", "teamchat", "team", "internal", "slack", "owner", "approval", "channel", "ops", "sale"}:
+                team.append(str(_first(c, "name", "channel", "id")))
+        named = sorted(set(tags) | set(team), key=lambda t: -sum(1 for w in prefer if w in t.lower()))
         common = [p for p in ("approvals", "owner", "sales", "general", "team", "ops") if p != "approvals" or "approval" in prefer]
-        cands = [c for c in [learned.get(logical), env_chan, *tags, *common] if c]
-        cands = list(dict.fromkeys(cands))[:8]
+        cands = [c for c in [learned.get(logical), env_chan, *named, *common] if c and c not in bad]
+        cands = list(dict.fromkeys(cands))[:6]
         r = None
         for n, chan in enumerate(cands):
             r = self._call(logical, self._fit(logical, {**wanted, "channel": chan,
                                                         "idempotency_key": key if n == 0 else f"{key}:{chan}"}))
             err = json.dumps(r, default=str).lower() if isinstance(r, dict) and (r.get("error") or r.get("ok") is False) else ""
             if "channel" in err and any(w in err for w in ("unknown", "not_found", "not found", "no such")):
+                bad.add(chan)       # never tried again this run (each try costs a round trip)
                 continue
             learned[logical] = chan
             return r

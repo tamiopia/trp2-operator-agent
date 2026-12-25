@@ -205,9 +205,9 @@ class FrontDoor:
         deadline is 60 s). Done in time: "handled" with what was done, kept as the answer for a repeat.
         Not done in time: "accepted" as before, and the work goes on."""
         try:
-            wait_s = float(os.environ.get("OPERATOR_DELIVER_WAIT_S", "40"))
+            wait_s = float(os.environ.get("OPERATOR_DELIVER_WAIT_S", "30"))
         except ValueError:
-            wait_s = 40.0
+            wait_s = 30.0
         eid = ans.get("event_id")
         if not eid or wait_s <= 0:
             return ans
@@ -355,6 +355,17 @@ class FrontDoor:
                 out = fn(args)
             if tool == "deliver" and isinstance(out, dict) and out.get("status") == "accepted":
                 out = self._finish_in_time(out, before)
+            if tool == "start_session" and isinstance(out, dict) and out.get("accepted") and not (self._extra or {}).get("duplicate"):
+                # the brief phase: research (the owner's unwritten rules, the lead list, the policy pages) is
+                # done before the run moves on, within start_session's deadline (60 s)
+                try:
+                    wait_s = float(os.environ.get("OPERATOR_START_WAIT_S", "30"))
+                except ValueError:
+                    wait_s = 30.0
+                sid = (self._extra or {}).get("session_id")
+                if sid and wait_s > 0:
+                    done = self.engine.wait_done(f"session.started:{sid}", wait_s)
+                    self.engine.tracer.step(node="start_waited", session_id=sid, research_done=done)
         if testbed and isinstance(out, dict):
             out = {**out, "_testbed": {"instance": INSTANCE_ID, **(self._extra or {})}}
         return out

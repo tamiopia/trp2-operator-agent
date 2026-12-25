@@ -68,7 +68,7 @@ def test_calls_are_shaped_by_each_tools_schema():
     assert bk["booking_id"] == "B-1"
     r = w.approval_request({"action": "submit_order", "amount_usd": 900, "subject": "L-1:1", "why_it_waits": "orders wait"}, "k4")
     a = f.names("approvals_request_approval")[-1]
-    assert r["approval_id"] == "A-1" and a["amount"] == 900 and a["subject"] == "L-1:1" and a["idempotency_key"] == "k4"
+    assert r["approval_id"] == "A-1" and a["amount"] == 90000 and a["subject"] == "L-1:1" and a["idempotency_key"] == "k4"
     w.opt_out("P-1", "asked to stop", "k5")
     assert f.names("crm_record_opt_out")[-1] == {"person_id": "P-1", "reason": "asked to stop", "idempotency_key": "k5"}
 
@@ -131,7 +131,7 @@ def test_market_week_outreach_optout_and_order():
     fd.deliver(ev("r1", "mail.received", "2026-12-28T13:00:00Z", person_id="P-1", text="Let's start the pilot: add rate limiting to the payments API."))
     e.drain()
     req = f.names("approvals_request_approval")
-    assert req and req[-1]["amount"] == 900
+    assert req and req[-1]["amount"] == 90000
     fd.deliver(ev("d1", "approval.decided", "2026-12-28T14:00:00Z", approval_id="A-1", status="approved"))
     e.drain()
     assert f.names("crm_record_approval")[-1]["approval_id"] == "A-1"

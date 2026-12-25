@@ -226,7 +226,10 @@ def _finish_action(e, state, action: dict) -> dict:
             # a message with no approved discount must not name a percentage: remove any it wrote
             from ..context.signals import PCT
             a["body"] = PCT.sub("", a.get("body") or "").replace("  ", " ").replace(" ,", ",").strip()
-        _price_from_registry(e, state, a, person)
+        if is_decline(a):
+            _plain_decline(e, state, a)
+        else:
+            _price_from_registry(e, state, a, person)
         a["model_body"] = a.get("body", "")
         a["body"] = render(e.reg, a, person)
         a["registry_versions"] = e.reg.version_stamp()
@@ -287,6 +290,34 @@ def _fix_handoff(e, state, a: dict) -> dict:
 
 
 MONEY_IN_TEXT = re.compile(r"[$\u20ac\u00a3]\s?\d[\d,]*(?:\.\d+)?|\b\d[\d,]*(?:\.\d+)?\s?(?:usd|dollars|eur|euros|percent)\b|\b\d+(?:\.\d+)?\s?%", re.I)
+
+
+DECLINE_WORDS = re.compile(r"\b(declin\w*|out[_ ]of[_ ]scope|outside (the|our) limits?|not supported|unsupported|"
+                           r"can(no|')t (support|offer|do|provide)|do(es)? not (support|offer|provide))\b", re.I)
+PITCH = re.compile(r"\b(pilot|price|pricing|discount|offer|demo|call|meeting|happy to (talk|chat|help)|"
+                   r"what (it|we) (do|does)|instead|upgrade|plan|\$|usd|eur)\b", re.I)
+
+
+def is_decline(a: dict) -> bool:
+    """A reply that turns down something we can't do (by reason code, or the model's own intent)."""
+    if a.get("kind") != "send_message":
+        return False
+    return a.get("reason_code") == "out_of_scope" or bool(DECLINE_WORDS.search(f"{a.get('intent') or ''} {a.get('note') or ''}"))
+
+
+def _plain_decline(e, state, a: dict) -> None:
+    """A decline is a plain, honest no: no pitch, price, pilot or call is attached to it (an upsell on a
+    refusal reads as not listening). Sentences that sell are taken out by code; the no itself stays."""
+    body = a.get("body") or ""
+    parts = [x.strip() for x in re.split(r"(?<=[.!?])\s+|\n+", body) if x.strip()]
+    keep = [x for i, x in enumerate(parts) if i == 0 or not PITCH.search(x)]
+    a["body"] = " ".join(keep)
+    a["ask"] = ""
+    a["include_price"] = False
+    a["discount_pct"] = 0.0
+    if len(keep) != len(parts):
+        _tr(e, state, "plain_decline", removed=len(parts) - len(keep),
+            note="a decline carries no pitch: selling sentences removed by code")
 
 
 def _price_from_registry(e, state, a: dict, person: dict) -> None:
@@ -404,8 +435,8 @@ def _out_of_scope(e, state, action: dict, person: dict) -> dict | None:
     product, lim = hit
     if kind == "signal_pilot" and state["event"].get("type") == "mail.reply":
         a = blank(kind="send_message", to=action.get("to"), product_id=product.id, template_id="reply-v1",
-                  body=f"Straight answer: no. {lim.text}. What it does do: {product.delivers[0].lower() + product.delivers[1:]}.",
-                  ask="If a back-end change is useful to you, I am happy to talk.", reason_code="out_of_scope",
+                  body=f"Thanks for asking. That is something we can't do: {lim.text.rstrip('.')}. I'd rather tell you plainly than promise it.",
+                  ask="", reason_code="out_of_scope",
                   intent="asked for something outside the limits", note=f"limit {lim.id} (checked in code)")
     else:
         a = blank(kind="handoff_to_owner", to=action.get("to"), product_id=product.id, reason_code="out_of_scope",

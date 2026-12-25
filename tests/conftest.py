@@ -20,3 +20,4 @@ def _fake_brain(request, monkeypatch):
 
 import os as _os
 _os.environ.setdefault("OPERATOR_DELIVER_WAIT_S", "0")   # in-process tests drain by hand: deliver never waits
+_os.environ.setdefault("OPERATOR_START_WAIT_S", "0")     # nor does start_session
