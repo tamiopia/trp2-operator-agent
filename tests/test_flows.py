@@ -160,6 +160,8 @@ def test_reply_with_unbacked_claim_goes_to_owner_not_dropped(monkeypatch):
         return a
     monkeypatch.setattr(off, "propose", fake)
     reply(fd, e, "r1", "ana", "Are you certified?")
-    assert len(sent_to(w, "ana")) == 1                           # the unbacked claim was not sent
+    msgs = sent_to(w, "ana")
+    assert all("SOC2" not in m["body"] for m in msgs)            # the unbacked claim was not sent
+    assert len(msgs) == 2 and "passed it to the owner" in msgs[-1]["body"]   # a short, true holding reply instead
     assert memory.pipeline_get(e.store, "ana")["handoff_reason"] == "partial_evidence"
     assert any("partial_evidence" in n["text"] for n in w.s["notices"])

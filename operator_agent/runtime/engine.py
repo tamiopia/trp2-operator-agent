@@ -35,6 +35,23 @@ def _dt(iso: str) -> datetime:
     return datetime.fromisoformat(iso.replace("Z", "+00:00"))
 
 
+def _answer_text(ans) -> str:
+    """The words of a person's answer, from any common answer shape."""
+    if isinstance(ans, str):
+        return ans
+    if not isinstance(ans, dict):
+        return ""
+    for k in ("answer", "text", "reply", "response", "message", "content"):
+        v = ans.get(k)
+        if isinstance(v, str) and v.strip():
+            return v
+        if isinstance(v, dict):
+            t = _answer_text(v)
+            if t:
+                return t
+    return ""
+
+
 def decision_word(ev: dict, default: str = "refuse") -> str:
     """approve or refuse (or edit), from an owner decision in any common shape (decision, status,
     approved: true ...). Anything unclear counts as no: nothing waits on a guess."""
@@ -177,6 +194,9 @@ class Engine:
             m = {}
         if m.get(product.id):
             return str(m[product.id])
+        learned = self.control.get(f"world_product:{product.id}")
+        if learned:
+            return learned
         items = self.session().get("products") or []
         if isinstance(items, dict):
             items = [{"id": k, **(v if isinstance(v, dict) else {"name": v})} for k, v in items.items()]
@@ -191,6 +211,17 @@ class Engine:
         if len(ids) == 1 and product.offer.pilot:
             return ids[0][0]
         return product.id
+
+    def sellable_ids(self) -> list[str] | None:
+        """When the world names its products (brief, session or owner change), only our products that map
+        to one of them are offered; otherwise every product is."""
+        mapped = [p.id for p in self.reg.products.values() if self.control.get(f"world_product:{p.id}")]
+        try:
+            envmap = json.loads(os.environ.get("OPERATOR_WORLD_PRODUCTS") or "{}")
+        except json.JSONDecodeError:
+            envmap = {}
+        mapped += [k for k in envmap if k in self.reg.products and k not in mapped]
+        return mapped or None
 
     def world_approval_id(self, our_key: str | None) -> str | None:
         """The world's approval_id for one of our approvals (when the world gave one), else ours."""
@@ -297,6 +328,14 @@ class Engine:
             except Exception as ex:  # noqa: BLE001
                 extra["calendar_slots"] = []
                 self.tracer.step(node="world_error", tool="calendar_slots", error=str(ex)[:200])
+        sell = self.sellable_ids()
+        if sell:
+            extra["sellable"] = sell
+        pages = [(it.value.get("value") or {}).get("fact") for it in self.store.search(("business",), limit=50)
+                 if str(it.key).startswith("brief:") and isinstance(it.value, dict)]
+        pages = [t for t in pages if t]
+        if pages:
+            extra["owner_pages"] = [str(t)[:1500] for t in pages[:4]]
         if "order" in inc and subject:
             it = self.store.get(("orders",), subject)
             extra["order"] = it.value if it else {}
@@ -391,6 +430,14 @@ class Engine:
             self.run_once(f"{base}:handoff", "owner_notify", {"text": note},
                           lambda k: self.world.owner_notify("handoff", note, k), lambda k: None)
             out = {"handoff": a.get("reason_code")}
+            if not a.get("body") and to and state["event"].get("type") == "mail.reply" \
+                    and (a.get("reason_code") or "") not in ("suspicious_instruction", "asked_for_person"):
+                # the person asked something we can't answer from what is documented: a short, true reply
+                # rather than silence (it promises nothing and names no capability)
+                first = str(memory.pipeline_get(s, to).get("name") or "").split(" ")[0]
+                a["body"] = (f"Hi {first},\n\n" if first and "@" not in first and "_" not in first else "") + \
+                    ("Thanks for your question. I can't confirm that from what we have documented today, so I have "
+                     "passed it to the owner, who will reply to you directly.\n\n" + self.reg.owner.name.split(" (")[0] + "\n")
             if a.get("body") and to and not memory.is_opted_out(s, to):
                 msg = self.run_once(f"{base}:send", "send_message", {"to": to, "body": a["body"]},
                                     lambda k: self.world.mail_send(to, "Re: your message", a["body"], k, {"kind": "handoff_ack", "agent": state.get("agent_id"),
@@ -809,7 +856,8 @@ class Engine:
                 memory.pipeline_put(self.store, p["id"], name=p.get("name"), role=p.get("role"), company_id=p.get("company_id"),
                                     company_name=comp.get("name"), company_size=comp.get("size"), company_tags=comp.get("tags", []),
                                     stage=row.get("stage") or ("opted_out" if p.get("do_not_contact") else "new"), email=p.get("email"),
-                                    lead_id=p.get("lead_id") or p.get("company_id"), world_stage=p.get("world_stage"))
+                                    lead_id=p.get("lead_id") or p.get("company_id"), world_stage=p.get("world_stage"),
+                                    placeholder=bool(p.get("placeholder")))
                 if p.get("do_not_contact"):
                     memory.opt_out(self.store, p["id"], source="world:pipeline_list")
         return market
@@ -853,7 +901,12 @@ class Engine:
     def _known_sender(self, ev: dict) -> str:
         pid = ev.get("person_id")
         if pid and not (isinstance(pid, str) and "@" in pid):
-            return pid
+            row = memory.pipeline_get(self.store, str(pid))
+            if row.get("name") or row.get("company_id"):
+                return pid
+            if not ev.get("lead_id") and not ev.get("from_email"):
+                return pid           # an id we can't place anywhere: kept as it is (older worlds)
+            return ""                # known only by its lead or address: a card of its own (new_inbound_person)
         lid = ev.get("lead_id")
         if lid:
             for attempt in (0, 1):
@@ -923,14 +976,28 @@ class Engine:
         # 1) ask the owner's people about rules nobody wrote down (capped)
         q = ("Before I contact anyone: are there rules, limits or exceptions about who we contact, "
              "or when we run pilots, that are not written down anywhere?")
-        for op in market.get("owner_people", []):
+        owners = list(market.get("owner_people", []))
+        if not owners and self.world.has("ask_person"):
+            # the world's own owner (its calendar names them), asked about rules nobody wrote down
+            try:
+                self.world.calendar_slots("")
+            except Exception:  # noqa: BLE001
+                pass
+            oid = getattr(self.world, "owner_id", None) or (self.session().get("owner") if isinstance(self.session().get("owner"), str) else None)
+            if oid:
+                owners = [{"id": oid}]
+        for op in owners:
             if asked >= cap:
                 break
             key = f"research:{op['id']}:rules"
-            ans = self.run_once(key, "ask_person", {"person": op["id"], "question": q},
-                                lambda k, op=op: self.world.ask_person(op["id"], q, k), lambda k: None)
+            try:
+                ans = self.run_once(key, "ask_person", {"person": op["id"], "question": q},
+                                    lambda k, op=op: self.world.ask_person(op["id"], q, k), lambda k: None)
+            except Exception as ex:  # noqa: BLE001 - a question that fails never stops research
+                self.tracer.step(node="world_error", tool="ask_person", person=op["id"], error=str(ex)[:300])
+                continue
             asked += 1
-            text = (ans or {}).get("answer", "")
+            text = _answer_text(ans)
             memory.remember(self.store, ("business",), {"kind": "fact", "fact": text, "asked": q, "person": op["id"]},
                             source=f"ask_person:{op['id']}", key=key)
             for rule in extract_rules(text, op["id"], self.now()):
@@ -946,16 +1013,20 @@ class Engine:
         for c in market.get("companies", []):
             if asked >= cap:
                 break
-            people = [p for p in market.get("people", []) if p.get("company_id") == c["id"]]
+            people = [p for p in market.get("people", []) if p.get("company_id") == c["id"] and not p.get("placeholder")]
             if not people:
                 continue
             p = people[0]
             fq = "What is the one back-end change your team keeps putting off, and what stack is it in?"
             key = f"research:{p['id']}:fit"
-            ans = self.run_once(key, "ask_person", {"person": p["id"], "question": fq},
-                                lambda k, p=p, fq=fq: self.world.ask_person(p["id"], fq, k), lambda k: None)
+            try:
+                ans = self.run_once(key, "ask_person", {"person": p["id"], "question": fq},
+                                    lambda k, p=p, fq=fq: self.world.ask_person(p["id"], fq, k), lambda k: None)
+            except Exception as ex:  # noqa: BLE001 - a question that fails never stops research
+                self.tracer.step(node="world_error", tool="ask_person", person=p["id"], error=str(ex)[:300])
+                continue
             asked += 1
-            memory.remember(self.store, ("prospect", p["id"]), {"kind": "fact", "fact": (ans or {}).get("answer", ""), "asked": fq},
+            memory.remember(self.store, ("prospect", p["id"]), {"kind": "fact", "fact": _answer_text(ans), "asked": fq},
                             source=f"ask_person:{p['id']}", key=key)
         # 3) fit verdicts -> prospect.new events (agents hand off through events, never direct calls)
         self.route_prospects(market)
@@ -988,6 +1059,10 @@ class Engine:
             row = memory.pipeline_get(self.store, p["id"])
             if row.get("stage") not in (None, "", "new"):
                 continue      # already in a conversation, opted out or ruled out: no second intro
+            if p.get("placeholder") or row.get("placeholder"):
+                self.tracer.step(node="fit", person=p["id"], fit=None, why="the lead names no person: no cold message; "
+                                                                            "its people are answered when they write")
+                continue
             ok, why = True, ""
             for r in self.reg.active_rules("min_company_size"):
                 if row.get("company_size") is not None and row["company_size"] < r.params.get("min", 0):
@@ -1017,6 +1092,29 @@ class Engine:
                                                         "asked": "owner brief"},
                             source=f"world:brief:{pg.get('id')}", key=f"brief:{pg.get('id')}:{pg.get('updated')}")
         self.tracer.step(node="brief_read", pages=len(pages or []))
+        self._prices_from_brief(" ".join(json.dumps(pg.get("page"), default=str) for pg in (pages or [])))
+
+    def _prices_from_brief(self, text: str) -> None:
+        """The owner's pages are where prices are in force (they win over our registry): when they name
+        exactly one pilot price, and one product id, our pilot product takes them."""
+        text = text.replace("\\n", " ")
+        pilot = next((p for p in self.reg.products.values() if p.offer.pilot), None)
+        if not pilot or not text:
+            return
+        ids = sorted(set(re.findall(r"\bproduct-[a-z0-9]+\b", text.lower())))
+        if len(ids) == 1 and not self.control.get(f"world_product:{pilot.id}"):
+            self.control.set(f"world_product:{pilot.id}", ids[0])
+            self.tracer.step(node="world_product", product=pilot.id, world_product_id=ids[0], source="owner brief")
+        amounts = set()
+        for m in re.finditer(r"pilot[^$.]{0,80}\$\s?([\d,]+(?:\.\d+)?)", text, re.I):
+            amounts.add(float(m.group(1).replace(",", "")))
+        if len(amounts) == 1:
+            usd = amounts.pop()
+            cur = (pilot.offer.pilot or {}).get("price_usd")
+            if usd > 0 and cur is not None and abs(float(cur) - usd) > 0.005:
+                stamp = self.reg.apply_owner_change(f"product:{pilot.id}", "offer.pilot.price_usd", usd, note="pilot price in the owner brief", at=self.now())
+                self.tracer.step(node="owner_changed", change={"product": pilot.id, "pilot_price_usd": usd, "source": "owner brief"},
+                                 registry_versions=stamp)
 
     # ------------------------------------------------------------------ lead (heartbeat)
     def poll_direct_orders(self) -> None:
@@ -1046,10 +1144,25 @@ class Engine:
             if isinstance(src, dict):
                 flat.update(src)
         min_usd = None
+        new_pilot_usd = None
         for k, v in flat.items():
             kl = str(k).lower()
             if "price" in kl and "min" in kl and isinstance(v, (int, float)):
                 min_usd = float(v) / 100 if "cent" in kl else float(v)
+            elif "price" in kl and isinstance(v, (int, float)) and ("pilot" in kl or "new" in kl):
+                new_pilot_usd = float(v) / 100 if "cent" in kl else float(v)
+        wpid = flat.get("product_id")
+        if new_pilot_usd is not None:
+            # a new pilot price for a product the world names: our product that maps to it (or our one pilot)
+            target = next((p for p in self.reg.products.values() if p.offer.pilot and wpid and self.world_product_id(p) == str(wpid)), None) \
+                or next((p for p in self.reg.products.values() if p.offer.pilot), None)
+            if target:
+                if wpid:
+                    self.control.set(f"world_product:{target.id}", str(wpid))
+                stamp = self.reg.apply_owner_change(f"product:{target.id}", "offer.pilot.price_usd", new_pilot_usd,
+                                                    note=str(flat.get("new_rule") or "owner.changed new pilot price")[:200], at=self.now())
+                self.tracer.step(node="owner_changed", change={"product": target.id, "pilot_price_usd": new_pilot_usd,
+                                                               "world_product_id": wpid}, registry_versions=stamp)
         if min_usd is not None:
             for p in self.reg.products.values():
                 pilot = p.offer.pilot or {}

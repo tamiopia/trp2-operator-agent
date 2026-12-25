@@ -137,6 +137,13 @@ def _code_paths(e, state, a: dict) -> dict:
     t = ev.get("type")
     text = ev.get("text") or ""
     kind = a.get("kind")
+    from ..context.signals import STOP
+    if t == "mail.reply" and kind != "mark_opt_out" and STOP.search(text) and not looks_like_instruction(text):
+        # a plain request to stop hearing from us is always an opt-out, whatever the model chose (decided in code)
+        b = blank(kind="mark_opt_out", to=a.get("to"), product_id=a.get("product_id"), intent="opt_out",
+                  note="the person asked not to be contacted (decided in code)")
+        b["decided_by"] = "code"
+        return b
     if t == "mail.reply" and looks_like_instruction(text) and kind not in ("handoff_to_owner", "mark_opt_out"):
         b = blank(kind="handoff_to_owner", to=a.get("to"), product_id=a.get("product_id"),
                   reason_code="suspicious_instruction", intent=a.get("intent") or "reply written to the agent",

@@ -142,8 +142,8 @@ def repair(raw) -> tuple[dict, list[str]]:
             nv = conv(v)
         except (TypeError, ValueError) as e:
             raise ValueError(f"{k} is not readable: {v!r}") from e
-        if type(v) is not type(nv) and k in raw:
-            fixes.append(f"{k} {v!r} read as {nv!r}")
+        if type(v) is not type(nv) and k in raw and not (isinstance(v, (int, float)) and not isinstance(v, bool) and float(v) == nv):
+            fixes.append(f"{k} {v!r} read as {nv!r}")   # 0 for 0.0 is the same number: not worth a warning
         out[k] = nv
     return out, fixes
 

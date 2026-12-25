@@ -179,3 +179,56 @@ class LiveMarket(FakeMarket):
         if name == "ask_person":
             return {"answer": "No pilots during the last week of the month."}
         return super()._answer(ren.get(name, name), a)
+
+
+class EnvelopeMarket(LiveMarket):
+    """The shapes the live market run showed: every answer in {ok, data: {status, response}}, errors as
+    status error; leads without people; one channel per person (owner person:<id>, handle = address);
+    team chat channels the world never lists (only #deal-desk works, named in the owner brief);
+    ask_person takes persona_id; mail names lead_id and from_person."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.leads = {"q1": {"lead_id": "q1", "company": "Solis Analytics", "size": 35, "stage": "new"},
+                      "q2": {"lead_id": "q2", "company": "Kestrel DevTools", "size": 20, "stage": "new"}}
+        self.details = {k: {"lead": {kk: vv for kk, vv in v.items() if kk != "lead_id"}, "lead_id": k} for k, v in self.leads.items()}
+        self.channels = [{"id": "q1_cto_email", "owner": "person:q1_cto", "kind": "comms/email", "handle": "owen@solis.example"},
+                         {"id": "q2_ops_email", "owner": "person:q2_ops", "kind": "comms/email", "handle": "kim@kestrel.example"},
+                         {"id": "brand_youtube", "owner": "brand", "kind": "social/youtube", "mode": "broadcast"}]
+
+    def _env(self, resp, ok=True):
+        if not ok:
+            return {"ok": True, "data": {"status": "error", "replayed": False, "response": {"error": resp}}, "error": None, "grade": None}
+        return {"ok": True, "data": {"status": "ok", "replayed": False, "response": resp}, "error": None, "grade": None}
+
+    def _answer(self, name, a):
+        if name == "crm_list_leads":
+            return self._env({"leads": list(self.leads.values())})
+        if name == "crm_get_lead":
+            return self._env(self.details[a["lead_id"]])
+        if name == "world_channel_list":
+            return {"ok": True, "data": {"channels": self.channels}}
+        if name == "world_channel_send":
+            return self._env({"content_id": f"c-{len(self.calls)}", "channel_id": a["channel_id"], "status": "sent", "spend_cents": 7})
+        if name in ("teamchat_request_approval", "teamchat_post"):
+            if a.get("channel") != "deal-desk":
+                return self._env("channel_unknown", ok=False)
+            if name == "teamchat_post":
+                return self._env({"posted": True})
+            aid = f"A-{len(self.approvals) + 1}"
+            self.approvals[aid] = {"approval_id": aid, "status": "pending"}
+            return self._env({"approval_id": aid, "status": "pending"})
+        if name == "policy_list":
+            return self._env({"pages": [{"id": "owner-brief", "title": "Owner Brief", "updated": "2026-12-20"}]})
+        if name == "policy_read":
+            return self._env({"page": {"text": "Product A (product-a): pilot price $3,000. Post approvals in #deal-desk. "
+                                               "Evidence files: ev-ci-gate, ev-deterministic-replay."}})
+        if name == "calendar_list_slots":
+            return self._env({"owner": "q_owner", "slots": ["d1-1000", "d3-1000"]})
+        if name == "ask_person":
+            if "persona_id" not in a:
+                return {"ok": False, "data": None, "error": {"code": "invalid_args", "message": "check persona_id"}, "grade": None}
+            return self._env({"answer": "Never run a pilot for a team that has not booked a discovery call first."})
+        if name == "crm_record_opt_out":
+            return self._env({"ok": True, "opted_out": True, "person_id": a["person_id"]})
+        return self._env(super()._answer(name, a))
