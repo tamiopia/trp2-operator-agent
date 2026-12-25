@@ -67,7 +67,27 @@ def normalize_event(args: dict) -> dict:
             ev.setdefault("person_id", frm.get("person_id") or frm.get("id"))
         elif isinstance(frm, str) and "@" in frm:
             ev["from_email"] = frm.split("<")[-1].rstrip(">").strip()
-        ev.setdefault("person_id", ev.get("from_person_id") or ev.get("prospect_id") or ev.get("contact_id"))
+            if "<" in frm:
+                ev.setdefault("from_name", frm.split("<")[0].strip().strip('"'))
+        elif isinstance(frm, str) and frm.strip():
+            ev.setdefault("person_id", frm.strip())        # a sender given as an id (persona, contact)
+        for k in ("sender", "author"):
+            snd = ev.get(k)
+            if isinstance(snd, dict):
+                ev.setdefault("from_email", snd.get("email") or snd.get("address"))
+                ev.setdefault("person_id", snd.get("person_id") or snd.get("persona_id") or snd.get("id"))
+                ev.setdefault("from_name", snd.get("name"))
+            elif isinstance(snd, str) and snd.strip():
+                if "@" in snd:
+                    ev.setdefault("from_email", snd.split("<")[-1].rstrip(">").strip())
+                else:
+                    ev.setdefault("person_id", snd.strip())
+        for k in ("from_email", "sender_email", "email", "from_address", "reply_to"):
+            if not ev.get("from_email") and isinstance(ev.get(k), str) and "@" in ev[k]:
+                ev["from_email"] = ev[k]
+        if not ev.get("person_id"):
+            ev["person_id"] = next((ev[k] for k in ("from_person_id", "persona_id", "from_persona_id", "prospect_id", "contact_id",
+                                                     "sender_id", "from_id") if ev.get(k)), None)
     if ev["type"] == "pilot.status_changed":
         ev.setdefault("order_id", ev.get("delivery_id") or ev.get("order"))
         ev.setdefault("status", ev.get("state"))
@@ -176,6 +196,31 @@ class FrontDoor:
                    "virtual_now": args.get("virtual_now")})
         self._extra = {"duplicate": False, "session_id": sid}
         return self._keep("start", sid, {"accepted": True, "message": f"session {sid} accepted; research starts now"})
+
+    def _finish_in_time(self, ans: dict, before: dict | None) -> dict:
+        """A run can move on, and be graded, right after it has its answer. So deliver waits, outside the
+        deliver lock, for the worker to finish the event, up to OPERATOR_DELIVER_WAIT_S (40 s; the
+        deadline is 60 s). Done in time: "handled" with what was done, kept as the answer for a repeat.
+        Not done in time: "accepted" as before, and the work goes on."""
+        try:
+            wait_s = float(os.environ.get("OPERATOR_DELIVER_WAIT_S", "40"))
+        except ValueError:
+            wait_s = 40.0
+        eid = ans.get("event_id")
+        if not eid or wait_s <= 0:
+            return ans
+        e = self.engine
+        if not e.wait_done(eid, wait_s):
+            return ans
+        after = e.status_fast()
+        b = before or {}
+        did = [f"{k.replace('_', ' ')} +{int(after.get(k) or 0) - int(b.get(k) or 0)}"
+               for k in ("messages_sent", "orders", "approvals_requested") if int(after.get(k) or 0) > int(b.get(k) or 0)]
+        done = {"event_id": eid, "status": "handled",
+                "summary": (f"{ans.get('summary', '').split(';')[0]}; done: " + ", ".join(did)) if did else
+                           f"{ans.get('summary', '').split(';')[0]}; done, nothing needed a world write"}
+        self._keep("deliver", eid, done)
+        return done
 
     def deliver(self, args: dict) -> dict:
         e = self.engine
@@ -292,8 +337,11 @@ class FrontDoor:
         if lock is None:          # describe and status: no lock, answered from memory
             out = fn(args)
         else:                     # one start_session / deliver / stop at a time, so a retry that arrives
+            before = self.engine.status_fast() if tool == "deliver" else None
             with lock:            # alongside the first call still gets the first answer
                 out = fn(args)
+            if tool == "deliver" and isinstance(out, dict) and out.get("status") == "accepted":
+                out = self._finish_in_time(out, before)
         if testbed and isinstance(out, dict):
             out = {**out, "_testbed": {"instance": INSTANCE_ID, **(self._extra or {})}}
         return out

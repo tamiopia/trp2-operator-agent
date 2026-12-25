@@ -17,3 +17,6 @@ def _fake_brain(request, monkeypatch):
     from operator_agent.pi import runtime
     monkeypatch.setattr(runtime, "PROVIDERS", {**runtime.PROVIDERS, "groq": fake_brain.FakeBrainProvider})
     yield
+
+import os as _os
+_os.environ.setdefault("OPERATOR_DELIVER_WAIT_S", "0")   # in-process tests drain by hand: deliver never waits

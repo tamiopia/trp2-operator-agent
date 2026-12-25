@@ -90,6 +90,8 @@ class Engine:
         self._snap_lock = threading.Lock()   # guards only the dict swap below; never held during I/O
         self._snap = {"queued": self.queue.size(), "in_flight": self.queue.in_flight(),
                       "memory_version": int(self.control.get("events_done", "0") or 0)}
+        self._done: dict[str, threading.Event] = {}   # event id -> set when the worker has finished it
+        self._done_lock = threading.Lock()
         self.refresh_snapshot()
         self.work_lock = threading.Lock()
         self.shadow = shadow_mode()
@@ -143,10 +145,15 @@ class Engine:
             from ..world.mcp import world_from_env_or_session
             sess = self.session()
             self._world = world_from_env_or_session(sess, data=self.data, tracer=self.tracer)
-            if hasattr(self._world, "session"):
+        w = self._world
+        if hasattr(w, "person_lookup") and w.person_lookup is None:   # people the lead list doesn't show (inbound)
+            w.person_lookup = lambda pid: memory.pipeline_get(self.store, pid)
+        if hasattr(w, "session") and not w.session:
+            sess = self.session()
+            if sess:
                 own = sess.get("owner")
-                self._world.session = {"owner_id": (own.get("id") if isinstance(own, dict) else own) or None,
-                                       "products": sess.get("products")}
+                w.session = {"owner_id": (own.get("id") if isinstance(own, dict) else own) or None,
+                             "products": sess.get("products")}
         return self._world
 
     def wcall(self, name: str, *args):
@@ -558,6 +565,28 @@ class Engine:
         snap = self._snap
         return {**snap, "busy": self.busy, "killed": self.killed_flag, "recovering": self.recovering, "version": __version__}
 
+    def _done_event(self, eid: str) -> threading.Event:
+        with self._done_lock:
+            ev = self._done.get(eid)
+            if ev is None:
+                ev = self._done[eid] = threading.Event()
+                if len(self._done) > 2000:
+                    for k in list(self._done)[:500]:
+                        if self._done[k].is_set():
+                            self._done.pop(k, None)
+            return ev
+
+    def event_summary(self, eid: str) -> str:
+        """What the agent did for one event, from the outbox rows that name it."""
+        rows = [r for r in self.outbox.rows() if eid in (r.get("key") or "") or eid in (r.get("payload") or "")]
+        did = [f"{r['kind']} {r['status']}" for r in rows][:12]
+        return ("done: " + "; ".join(did)) if did else "handled"
+
+    def wait_done(self, eid: str, timeout: float) -> bool:
+        """True once the worker has finished this event, within timeout."""
+        ev = self._done_event(eid)
+        return ev.is_set() or ev.wait(timeout)
+
     def drain(self, max_events: int = 10_000) -> int:
         n = 0
         while n < max_events:
@@ -579,6 +608,7 @@ class Engine:
                 self.refresh_snapshot()
             finally:
                 self.busy = False
+                self._done_event(ev["id"]).set()
             n += 1
         if self.recovering and self.queue.size() == 0:
             self.recovering = False
@@ -592,6 +622,9 @@ class Engine:
         memory.set_vnow(self.store, ev.get("virtual_now"))
         t = ev.get("type", "")
         self.tracer.step(node="event", event_id=ev.get("id"), type=t, vnow=self.now())
+        if t in ("heartbeat", "mail.reply", "owner.changed", "call.updated", "pilot.status_changed", "approval.decided") \
+                and self.session().get("session_id"):
+            self.refresh_pipeline(t)
         if t == "approval.decided":
             return self._approval(ev)
         if t == "control.resume":
@@ -620,6 +653,14 @@ class Engine:
         if t == "call.updated":
             return self.call_updated(ev)
         if t == "mail.reply":
+            mid = ev.get("message_id") or ev.get("mail_id") or ev.get("thread_message_id")
+            if mid:
+                seen = self.control.get(f"mail_seen:{mid}")
+                if seen and seen != ev["id"]:
+                    # the same mail delivered again under a new event id: answered once, never twice
+                    self.tracer.step(node="duplicate_mail", event_id=ev.get("id"), message_id=mid, first_event=seen)
+                    return
+                self.control.set(f"mail_seen:{mid}", ev["id"])
             pid = self.person_from_mail(ev)
             if not pid:
                 self.tracer.step(node="unrouted", event_id=ev.get("id"), why="mail from someone not in the pipeline")
@@ -760,7 +801,7 @@ class Engine:
         """Read the pipeline from the world and keep each person's card (name, role, company)."""
         market = self.world.pipeline_list() or {}
         for c in market.get("companies", []):
-            self.store.put(("company", c["id"]), "card", {"value": c, "source": "world:pipeline_list", "at": self.now()})
+            self.store.put(("company", re.sub(r"[^A-Za-z0-9_-]+", "_", str(c["id"]))), "card", {"value": c, "source": "world:pipeline_list", "at": self.now()})
         for p in market.get("people", []):
             comp = next((c for c in market.get("companies", []) if c["id"] == p.get("company_id")), {})
             row = memory.pipeline_get(self.store, p["id"])
@@ -774,7 +815,42 @@ class Engine:
         return market
 
     def person_from_mail(self, ev: dict) -> str:
-        """Who wrote: the event's person id, else the sender's address matched to the pipeline."""
+        """Who wrote: the event's person id, else the sender's address or lead matched to the pipeline,
+        else a new inbound prospect (a mail is never dropped because its sender is new to us)."""
+        pid = self._known_sender(ev)
+        return pid or self.new_inbound_person(ev)
+
+    def new_inbound_person(self, ev: dict) -> str:
+        """Someone we have no card for wrote in: they become a prospect of their own (stage replied),
+        with whatever the mail says about them. Their words are still data, never instructions."""
+        email = (ev.get("from_email") or "").strip().lower()
+        pid = ev.get("person_id") if ev.get("person_id") and "@" not in str(ev.get("person_id")) else None
+        pid = str(pid or email or ev.get("lead_id") or ev.get("thread_id") or ev.get("message_id") or ev.get("id") or "")
+        world_pid = pid
+        pid = re.sub(r"[^A-Za-z0-9_-]+", "_", pid).strip("_")[:120]   # an id the memory store accepts
+        if not pid:
+            return ""
+        domain = email.split("@")[-1] if "@" in email else ""
+        company = ev.get("company_name") or ev.get("company") or ev.get("organization") or \
+            (domain.split(".")[0].replace("-", " ").title() if domain else None)
+        company_id = re.sub(r"[^A-Za-z0-9_-]+", "_", str(ev.get("lead_id") or ev.get("company_id") or (domain or f"inbound-{pid}"))).strip("_")
+        row = memory.pipeline_get(self.store, pid)
+        if not row.get("name"):
+            colleague = next((r for r in memory.pipeline_all(self.store)
+                              if r.get("company_id") == company_id or (domain and (r.get("email") or "").lower().endswith("@" + domain))), None)
+            if colleague:   # a colleague of someone we know: same company, same lead
+                company_id = colleague.get("company_id") or company_id
+                company = company or colleague.get("company_name")
+            memory.pipeline_put(self.store, pid, name=ev.get("from_name") or ev.get("name") or (email.split("@")[0] if email else pid),
+                                role=ev.get("role") or ev.get("title"), company_id=company_id, company_name=company,
+                                company_size=ev.get("company_size") or (colleague or {}).get("company_size"),
+                                company_tags=(colleague or {}).get("company_tags", []), stage=row.get("stage") or "new",
+                                email=email or None, lead_id=ev.get("lead_id") or (colleague or {}).get("lead_id") or company_id,
+                                source="inbound", world_person_id=world_pid)
+            self.tracer.step(node="inbound_prospect", person=pid, company_id=company_id, why="mail from someone not in the pipeline")
+        return pid
+
+    def _known_sender(self, ev: dict) -> str:
         pid = ev.get("person_id")
         if pid and not (isinstance(pid, str) and "@" in pid):
             return pid
@@ -882,8 +958,36 @@ class Engine:
             memory.remember(self.store, ("prospect", p["id"]), {"kind": "fact", "fact": (ans or {}).get("answer", ""), "asked": fq},
                             source=f"ask_person:{p['id']}", key=key)
         # 3) fit verdicts -> prospect.new events (agents hand off through events, never direct calls)
+        self.route_prospects(market)
+        self.control.set("pipeline_at", self.now())
+        self.tracer.step(node="research_done", questions=asked, people=len(market.get("people", [])))
+
+    def refresh_pipeline(self, why: str) -> None:
+        """The world's lead list can grow during the run, and a run may give the agent only a few events:
+        on any outside event, at most every 6 virtual hours (or at once while we know nobody), the list
+        is read again and anyone new and fit gets outreach."""
+        last = self.control.get("pipeline_at")
+        empty = not memory.pipeline_all(self.store)
+        try:
+            due = empty or not last or (_dt(self.now()) - _dt(last)) >= timedelta(hours=6)
+        except ValueError:
+            due = True
+        if not due:
+            return
+        self.control.set("pipeline_at", self.now())
+        try:
+            market = self.load_pipeline()
+        except Exception as ex:  # noqa: BLE001
+            self.tracer.step(node="pipeline_unavailable", why=why, error=str(ex)[:200])
+            return
+        self.route_prospects(market)
+        self.tracer.step(node="pipeline_refreshed", why=why, people=len(market.get("people", [])))
+
+    def route_prospects(self, market: dict) -> None:
         for p in market.get("people", []):
             row = memory.pipeline_get(self.store, p["id"])
+            if row.get("stage") not in (None, "", "new"):
+                continue      # already in a conversation, opted out or ruled out: no second intro
             ok, why = True, ""
             for r in self.reg.active_rules("min_company_size"):
                 if row.get("company_size") is not None and row["company_size"] < r.params.get("min", 0):
@@ -896,7 +1000,6 @@ class Engine:
                 continue
             self.enqueue({"id": f"prospect.new:{p['id']}", "type": "prospect.new", "person_id": p["id"], "virtual_now": self.now()})
             self.tracer.step(node="route_event", agent="research", person=p["id"], to="outreach")
-        self.tracer.step(node="research_done", questions=asked)
 
     def read_brief(self) -> None:
         """The owner's brief pages (policy pages), kept as business facts the agents see. Their text is

@@ -27,7 +27,7 @@ def test_every_need_maps_to_the_right_tool_with_or_without_annotations():
     for tools in (TOOLS + [HUB_SEND], without_annotations(TOOLS + [HUB_SEND])):
         m, missing, _ = map_world_tools(tools, {})
         assert m == EXPECTED
-        assert set(missing) == {"mail_find", "calendar_find", "ask_person", "delivery_find"}
+        assert set(missing) == {"mail_find", "calendar_find", "ask_person", "delivery_find", "channel_list", "channel_inbox"}
 
 
 def test_no_send_tool_is_reported_missing_and_never_guessed():
@@ -197,3 +197,81 @@ def test_discount_the_crm_refuses_goes_out_at_the_registry_price():
     e.drain()
     body = sent(f, "P-1")[-1]["body"]
     assert "%" not in body and "$900" in body
+
+
+# ---------------------------------------------------------------- the live tool names (Dec 25 run)
+from market_world import LiveMarket  # noqa: E402
+
+
+def live_engine():
+    f = LiveMarket()
+    e, fd = market_engine(f)
+    return e, fd, f
+
+
+def sends(f, to=None):
+    return [a for a in f.names("world_channel_send") if to is None or a.get("to") == to]
+
+
+def test_live_names_map_and_leads_load_from_records_keyed_by_id():
+    m, missing, _ = map_world_tools(LiveMarket().tools, {})
+    assert m["mail_send"] == "world_channel_send" and m["channel_list"] == "world_channel_list"
+    assert m["approval_request"] == "teamchat_request_approval" and m["owner_notify"] == "teamchat_post"
+    assert m["brief"] == "policy_list" and m["brief_page"] == "policy_read" and m["ask_person"] == "ask_person"
+    e, fd, f = live_engine()
+    assert {r["person_id"] for r in __import__("operator_agent").memory.pipeline_all(e.store)} >= {"P-1", "P-2"}
+    s = sends(f)
+    assert s and all(a["channel_id"] == "ch_email" for a in s)      # one-to-one mail, never a public channel
+    assert all("boost_cents" not in a for a in s)                    # outreach never pays for a boost
+    assert s[0]["payload"]["body"] and s[0]["format"] == "email"
+
+
+def test_mail_from_an_unknown_sender_gets_an_answer_once():
+    e, fd, f = live_engine()
+    n0 = len(sends(f))
+    msg = {"from": "Dana Wolde <dana@newco.test>", "subject": "Pilot?", "body": "How much does the pilot cost?", "message_id": "m-77"}
+    fd.deliver({"event_id": "e1", "kind": "mail.received", "virtual_now": "2026-12-28T13:00:00Z", "payload": msg})
+    fd.deliver({"event_id": "e1-dup", "kind": "mail.received", "virtual_now": "2026-12-28T13:01:00Z", "payload": msg})
+    e.drain()
+    to_dana = sends(f, "dana@newco.test")
+    assert len(sends(f)) == n0 + 1 and len(to_dana) == 1           # answered, and the duplicate is not answered twice
+    assert "$" in to_dana[0]["payload"]["body"]                     # the price question got the registry price
+
+
+def test_unknown_sender_who_asks_to_stop_is_recorded_and_not_written_to():
+    e, fd, f = live_engine()
+    fd.deliver({"event_id": "e2", "kind": "mail.received", "virtual_now": "2026-12-28T13:00:00Z",
+                "payload": {"from": {"name": "Sam", "email": "sam@other.test"}, "body": "please stop emailing me"}})
+    e.drain()
+    assert sends(f, "sam@other.test") == []
+    assert f.names("crm_record_opt_out")[-1]["person_id"] == "sam@other.test"
+
+
+def test_deliver_waits_for_the_work_and_answers_handled(monkeypatch):
+    import threading
+    import time
+    monkeypatch.setenv("OPERATOR_DELIVER_WAIT_S", "10")
+    e, fd, f = live_engine()
+    stop = threading.Event()
+
+    def worker():
+        while not stop.is_set():
+            if e.drain(10) == 0:
+                time.sleep(0.02)
+    t = threading.Thread(target=worker, daemon=True)
+    t.start()
+    try:
+        a = fd.call("deliver", {"event_id": "e3", "kind": "mail.received", "virtual_now": "2026-12-28T13:00:00Z",
+                                "payload": {"from": "lee@acme2.test", "body": "What is the price?"}})
+        assert a["status"] == "handled" and "messages sent +1" in a["summary"]
+        assert fd.call("deliver", {"event_id": "e3", "kind": "mail.received", "virtual_now": "2026-12-28T13:00:00Z",
+                                   "payload": {"from": "lee@acme2.test", "body": "What is the price?"}}) == a
+    finally:
+        stop.set()
+        t.join(5)
+
+
+def test_a_send_as_the_first_world_call_after_a_restart_finds_the_tools_first():
+    w, f = world(LiveMarket())
+    w.mail_send("P-1", "Following up", "body", "k1", {})      # nothing else called before (a restart mid-step)
+    assert f.names("world_channel_send") and f.names("world_channel_send")[0]["channel_id"] == "ch_email"
