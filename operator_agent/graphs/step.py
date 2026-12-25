@@ -522,7 +522,8 @@ def n_after_owner(state: StepState, runtime: Runtime[Deps]):
     d = state.get("decision") or {}
     a = dict(state["proposed"])
     runtime.store.put(("approvals",), state["approval_id"], {**(runtime.store.get(("approvals",), state["approval_id"]).value),
-                                                             "status": d.get("decision"), "decided_at": memory.vnow(runtime.store)})
+                                                             "status": d.get("decision"), "decided_at": memory.vnow(runtime.store),
+                                                             **({"waived": True} if d.get("waived") else {})})
     person = memory.pipeline_get(runtime.store, a.get("to") or "") if a.get("to") else {}
     if a.get("discount_pct") and person.get("company_id"):  # one offer per company (R13)
         memory.set_company_offer(runtime.store, person["company_id"],
