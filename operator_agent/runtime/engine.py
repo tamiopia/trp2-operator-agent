@@ -517,7 +517,7 @@ class Engine:
             out = {"pilot_signed": order_key}
             ev0 = state.get("event") or {}
             if ev0.get("type") == "mail.reply" and to and not memory.is_opted_out(s, to):
-                out.update(self._pilot_ack(base, to, ev0.get("text") or ""))
+                out.update(self._pilot_ack(base, to, ev0.get("text") or "", order_key))
             return out
         if kind == "submit_order":
             order_key = state["subject"]
@@ -571,11 +571,21 @@ class Engine:
             self.tracer.step(node="order_revenue", order_id=r.get("order_id", fields["order_id"]), product_id=product.id,
                              price_usd=price, discount_pct=disc, accepted=r.get("accepted", True), vnow=now,
                              registry_versions=self.reg.version_stamp())
-            if status == "submitted":   # the CRM allows pilot_ordered only with a valid order
+            ack = order.get("ack_pending") or {}
+            week = fields.get("start_week")
+            if status == "submitted":   # the world moves the lead to pilot_ordered itself, from the order
                 memory.pipeline_put(s, order["person_id"], stage="pilot_ordered")
-                self._world_stage(order["person_id"], "pilot_ordered", f"pilot:{order_key}:stage")
+                call = f"I've booked our call for {slot_words(ack['slot'])}. " if ack.get("slot") else ""
+                self._pilot_mail(order_key, "placed", ("Thank you, that's great news. " if ack else "") + call +
+                                 f"Your pilot order is placed{f' to start in week {week}' if week else ''}, and I'll let you know as soon as it is live.",
+                                 product.id)
             else:
                 self.tracer.step(node="order_rejected", order_key=order_key, result=json.dumps(r, default=str)[:600])
+                if ack:
+                    # their answer still goes out, and says only what is true: the call; the order is ours to sort out
+                    call = f"I've booked our call for {slot_words(ack['slot'])}, and we" if ack.get("slot") else "We"
+                    self._pilot_mail(order_key, "ack", f"Thank you, that's great news. {call} will go through the pilot details together.",
+                                     product.id)
             self.enqueue({"id": f"pilot.submitted:{order_key}", "type": "pilot.submitted", "order_key": order_key,
                           "status": status, "virtual_now": now})
             return {"order_id": r.get("order_id"), "accepted": r.get("accepted", True)}
@@ -629,9 +639,14 @@ class Engine:
             self.tracer.step(node="quote_refused", person=to, discount_pct=disc, result=json.dumps(r, default=str)[:400])
         return a
 
-    def _pilot_ack(self, base: str, to: str, text: str) -> dict:
-        """A person who writes that they are ready gets an answer at once: their call booked when they ask
-        for one (the first open slot), and a short, true note that the order waits for the owner."""
+    def orders_need_no_approval(self) -> bool:
+        it = self.store.get(("world_policy",), "orders_without_approval")
+        return bool(it and (it.value or {}).get("value"))
+
+    def _pilot_ack(self, base: str, to: str, text: str, order_key: str | None = None) -> dict:
+        """A person who writes that they are ready: their call booked when they ask for one (the first open
+        slot). When the order goes in at once (no approval needed), their one answer waits for the order
+        itself, so it can say the order is placed; otherwise a short, true note says it waits for the owner."""
         out: dict = {}
         slot = None
         if re.search(r"\b(call|meeting|demo|chat|talk)\b", text, re.I) and self.world.has("calendar_book"):
@@ -650,10 +665,20 @@ class Engine:
             except Exception as ex:  # noqa: BLE001
                 self.tracer.step(node="world_error", tool="calendar_book", error=str(ex)[:300])
                 slot = None
+        now_order = self.orders_need_no_approval() and order_key
+        if now_order:
+            # the CRM stages in their order, before the order goes in (the world moves the lead on itself
+            # once it has the order): call booked now, the answer with the order's own outcome
+            if out.get("booking_id"):
+                self._world_stage(to, "call_booked", f"{base}:callstage")
+            o = self.store.get(("orders",), order_key)
+            if o:
+                self.store.put(("orders",), order_key, {**o.value, "ack_pending": {"slot": slot, "base": base}})
+            return out
         first = str(memory.pipeline_get(self.store, to).get("name") or "").split(" ")[0]
         hello = f"Hi {first},\n\n" if first and "@" not in first and "_" not in first else ""
         body = hello + "Thank you, that's great news." + (f" I've booked our call for {slot_words(slot)}." if slot else "") + \
-            " Your pilot order is with the owner for approval now, and I'll confirm as soon as it is placed.\n\n" + \
+            " Your pilot order is with the owner for sign-off now, and I'll confirm as soon as it is placed.\n\n" + \
             self.reg.owner.name.split(" (")[0] + "\n"
         try:
             msg = self.run_once(f"{base}:ack", "send_message", {"to": to, "body": body},
@@ -666,6 +691,28 @@ class Engine:
             # the CRM record comes after the person has their answer (each CRM write is a slow round trip)
             self.after_reply(f"{base}:call", [{"op": "stage", "person": to, "stage": "call_booked", "key": f"{base}:callstage"}])
         return out
+
+    def _pilot_mail(self, order_key: str, kind: str, body_core: str, product_id: str | None = None) -> None:
+        """One short, true note to the customer about their pilot, written by code from the order's real
+        status (never from a model's guess), once per kind."""
+        o = (self.store.get(("orders",), order_key) or None)
+        o = o.value if o else {}
+        to = o.get("person_id")
+        if not to or memory.is_opted_out(self.store, to):
+            return
+        first = str(memory.pipeline_get(self.store, to).get("name") or "").split(" ")[0]
+        hello = f"Hi {first},\n\n" if first and "@" not in first and "_" not in first else ""
+        body = hello + body_core + "\n\n" + self.reg.owner.name.split(" (")[0] + "\n"
+        try:
+            self.run_once(f"pilot:{order_key}:mail:{kind}", "send_message", {"to": to, "body": body},
+                          lambda k: self.world.mail_send(to, "Your pilot", body, k, {"kind": f"pilot_{kind}", "template_id": "update-v1",
+                                                                                     "product_id": product_id or o.get("product_id")}),
+                          self.world.mail_find)
+            memory.set_work_state(self.store, to, last_outbound=self.now())
+        except Stopped:
+            raise
+        except Exception as ex:  # noqa: BLE001
+            self.tracer.step(node="world_error", tool="mail_send", error=str(ex)[:300])
 
     def after_reply(self, key: str, ops: list) -> None:
         """World writes that can wait until the person has their answer (CRM stage, owner post): queued as
@@ -892,6 +939,20 @@ class Engine:
                     self.run_once(f"status:{o['order_id']}:{ev.get('status')}", "delivery_status_record",
                                   {"order_id": o["order_id"], "status": ev.get("status")},
                                   lambda k: self.wcall("delivery_status_record", o["order_id"], ev.get("status"), k), lambda k: None)
+            if t == "pilot.submitted" and ev.get("status") == "submitted":
+                return          # the customer's note went out with the order itself
+            if t == "pilot.status_changed":
+                st = str(ev.get("status") or "").lower()
+                o = self.store.get(("orders",), key).value
+                if st in ("live", "delivered", "done", "complete", "completed", "shipped"):
+                    word = "delivered" if st == "delivered" else "live"
+                    self._pilot_mail(key, "live", f"Your pilot is {word} now. Thank you for working with us.", o.get("product_id"))
+                elif st in ("failed", "error", "rejected", "cancelled", "blocked"):
+                    note = (f"Pilot {o.get('order_id') or key} for {o.get('company_name') or o.get('company_id')} is {st}; "
+                            f"nothing was said to the customer yet.")
+                    self.run_once(f"pilot:{key}:{st}:owner", "owner_notify", {"text": note},
+                                  lambda k: self.world.owner_notify("pilot_problem", note, k), lambda k: None)
+                return          # in-between steps (accepted, building) are not news for the customer
             if t == "pilot.submitted" and ev.get("status") == "rejected":
                 # the world refused the order: that is ours to sort out with the owner, never news for the customer
                 o = self.store.get(("orders",), key).value
