@@ -6,6 +6,7 @@ and input schema. tools-map.json is only the fallback, used when tools/list can'
 """
 from __future__ import annotations
 
+import time
 import itertools
 import re
 import json
@@ -568,7 +569,11 @@ class McpWorld(World):
             if row.get("email") or row.get("lead_id"):
                 return {"lead_id": row.get("lead_id"), "email": row.get("email"), "name": row.get("name"),
                         "company": row.get("company_name"), "world_id": row.get("world_person_id")}
-        if person_id not in self.people and self.has("pipeline_list") and "pipeline_list" not in self.legacy:
+        if person_id not in self.people and self.has("pipeline_list") and "pipeline_list" not in self.legacy \
+                and time.time() - self.__dict__.get("_pl_at", 0) > 120:
+            # someone we don't know (an owner's person, a new writer): the lead list is read again, but
+            # at most every two minutes, since each read is a slow round trip
+            self._pl_at = time.time()
             try:
                 self.pipeline_list()
             except Exception:  # noqa: BLE001
@@ -665,9 +670,28 @@ class McpWorld(World):
                 self.people[pid] = {"lead_id": lid, "email": _first(c, "email", "address"), "name": _first(c, "name"), "company": cname}
         return {"companies": companies, "people": people, "owner_people": [], "source": self.m.get("pipeline_list")}
 
-    def pipeline_update(self, person_id, stage, note, key):
-        return self._do("pipeline_update", {"person_id": person_id, "stage": stage, "note": note, "idempotency_key": key},
-                        {**self._who(person_id), "stage": stage, "reason": note or f"moved to {stage}", "idempotency_key": key})
+    def pipeline_update(self, person_id, stage, note, key, _depth=0):
+        r = self._do("pipeline_update", {"person_id": person_id, "stage": stage, "note": note, "idempotency_key": key},
+                     {**self._who(person_id), "stage": stage, "reason": note or f"moved to {stage}", "idempotency_key": key})
+        err = json.dumps(r, default=str).lower() if isinstance(r, dict) and (r.get("error") or r.get("ok") is False) else ""
+        if _depth == 0 and "transition" in err:
+            # the world's CRM keeps an order of stages: step through the ones its answer names, then retry
+            for mid in self._stages_named(err, stage):
+                self.pipeline_update(person_id, mid, f"{note or 'moving on'} (step before {stage})", f"{key}:via:{mid}", _depth=1)
+            r = self.pipeline_update(person_id, stage, note, f"{key}:retry", _depth=1)
+        return r
+
+    def _stages_named(self, err: str, target: str) -> list:
+        """Earlier stages an invalid-transition answer names ("must contact or qualify first"), as the
+        stage values this world's tool takes."""
+        spec = _props(self._tool("pipeline_update") or {}).get("stage") or {}
+        enum = [str(x) for x in spec.get("enum") or []]
+        out = []
+        for stem, default in (("contact", "contacted"), ("qualif", "qualified")):
+            if stem in err.split("detail", 1)[-1] and stem not in target:
+                name = next((e for e in enum if e.lower().startswith(stem)), default)
+                out.append(name)
+        return out[:1] if out else []
 
     def mail_send(self, to, subject, body, key, meta):
         self._ensure()          # tools/list first: which shape this world takes depends on it
@@ -870,19 +894,11 @@ class McpWorld(World):
         self._chan_ok = learned
         bad = self.__dict__.setdefault("_chan_bad", set())
         tags = list(dict.fromkeys(re.findall(r"#([a-z0-9][a-z0-9_-]{1,40})", self.brief_text.lower())))
-        # channels the world lists that belong to no one person (team or owner channels)
-        team = []
-        for c in self._channels():
-            own = str(_first(c, "owner", "owner_id") or "")
-            if own.startswith("person:"):
-                continue
-            words = _words(json.dumps(c, default=str))
-            if words & {"chat", "teamchat", "team", "internal", "slack", "owner", "approval", "channel", "ops", "sale"}:
-                team.append(str(_first(c, "name", "channel", "id")))
-        named = sorted(set(tags) | set(team), key=lambda t: -sum(1 for w in prefer if w in t.lower()))
+        named = self._team_channels(prefer)
+        named += sorted(set(tags) - set(named), key=lambda t: -sum(1 for w in prefer if w in t.lower()))
         common = [p for p in ("approvals", "owner", "sales", "general", "team", "ops") if p != "approvals" or "approval" in prefer]
         cands = [c for c in [learned.get(logical), env_chan, *named, *common] if c and c not in bad]
-        cands = list(dict.fromkeys(cands))[:6]
+        cands = list(dict.fromkeys(cands))[:8]
         r = None
         for n, chan in enumerate(cands):
             r = self._call(logical, self._fit(logical, {**wanted, "channel": chan,
@@ -895,6 +911,36 @@ class McpWorld(World):
             return r
         self._trace("world_channel_unknown", tool=self.m.get(logical), tried=cands)
         return r
+
+    def _team_channels(self, prefer: tuple) -> list:
+        """Names to try for a team-chat call, from the world's own channel list: internal chat channels
+        (slack, teams, chat), best first when the owner keeps them or their name fits the need. A
+        customer-facing channel (email, posts, media, sms) is never one. Each gives its id, then its handle."""
+        owners = {str(x).lower() for x in (self.owner_id, self.session.get("owner_id"), os.environ.get("OPERATOR_OWNER_ID")) if x}
+        scored = []
+        for c in self._channels():
+            kind = str(_first(c, "kind", "type") or "").lower()
+            if any(w in kind for w in ("email", "mail", "post", "media", "sms", "whatsapp", "youtube", "linkedin", "phone", "voice")):
+                continue
+            own = str(_first(c, "owner", "owner_id") or "").lower()
+            who = own.split(":", 1)[-1]
+            text = json.dumps(c, default=str).lower()
+            chat = any(w in kind for w in ("slack", "chat", "team", "internal", "message"))
+            if own.startswith("person:") and who not in owners and "owner" not in who and not chat:
+                continue
+            score = (4 if chat else 0) + (3 if who in owners or "owner" in who else 0) + \
+                    sum(2 for w in prefer if w in text) + (1 if str(_first(c, "mode") or "") == "group" else 0)
+            if own.startswith("person:") and who not in owners and "owner" not in who:
+                score -= 5          # someone else's own channel: last
+            names = [str(_first(c, "id", "channel_id", "name") or "")]
+            h = str(_first(c, "handle") or "")
+            if h:
+                names += [h, h.lstrip("#@")]
+            scored.append((score, [n for n in names if n]))
+        out = []
+        for _, names in sorted(scored, key=lambda x: -x[0]):
+            out += [n for n in names if n not in out]
+        return out
 
     def opt_out(self, person_id, reason, key):
         if not self.has("opt_out_record"):
@@ -921,6 +967,13 @@ class McpWorld(World):
         args = self._fit("owner_policy_apply", {**fields, "idempotency_key": key})
         if set(args) <= {"idempotency_key"}:
             return None                       # the event carries nothing this tool takes
+        req = (self._tool("owner_policy_apply") or {}).get("inputSchema", {}).get("required") or []
+        lack = [r for r in req if r not in args]
+        if lack:
+            # a value nobody gave us is never made up: the call is skipped and the reason kept
+            self._trace("world_call_skipped", tool=self.m.get("owner_policy_apply"), missing=lack,
+                        why="the owner change and the brief give no value for these fields")
+            return {"skipped": True, "missing": lack}
         return self._call("owner_policy_apply", args)
 
     def inbound_record(self, person_id, note, key):

@@ -232,3 +232,39 @@ class EnvelopeMarket(LiveMarket):
         if name == "crm_record_opt_out":
             return self._env({"ok": True, "opted_out": True, "person_id": a["person_id"]})
         return self._env(super()._answer(name, a))
+
+
+class Run4Market(EnvelopeMarket):
+    """Run 4's shapes: the owner's team chat is listed as the owner persona's slack channel (its id and
+    handle work, nothing else does); the CRM refuses call_booked before contacted; the brief has two
+    products with their own prices in cents and names the people to check with."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.channels += [{"id": "q_owner_slack", "owner": "person:q_owner", "kind": "comms/slack", "mode": "group",
+                           "handle": "#practice-approvals"},
+                          {"id": "brand_email", "owner": "component:brand", "kind": "comms/email", "handle": "hi@brand.example"}]
+        self.stages = {k: "new" for k in self.leads}
+
+    def _answer(self, name, a):
+        if name in ("teamchat_request_approval", "teamchat_post"):
+            if a.get("channel") not in ("q_owner_slack", "#practice-approvals"):
+                return self._env("channel_unknown", ok=False)
+            if name == "teamchat_post":
+                return self._env({"posted": True})
+            aid = f"A-{len(self.approvals) + 1}"
+            self.approvals[aid] = {"approval_id": aid, "status": "pending", "amount": a.get("amount")}
+            return self._env({"approval_id": aid, "status": "pending"})
+        if name == "crm_upsert_lead":
+            cur, to = self.stages.get(a["lead_id"], "new"), a["stage"]
+            if to in ("call_booked", "proposal") and cur not in ("contacted", "qualified", "call_booked"):
+                return {"error": "invalid_stage_transition", "ok": False, "detail": "must contact or qualify before booking or proposing"}
+            self.stages[a["lead_id"]] = to
+            return self._env({"lead_id": a["lead_id"], "ok": True, "stage": to})
+        if name == "policy_read":
+            return self._env({"page": {"text": "PRODUCTS:\n  - product-a: Verified Change Delivery. Pilot price: $4,000 (400000 cents). "
+                                               "Full plan: $18,000 (1800000 cents).\n  - product-b: Weekly report. Price: $600/month "
+                                               "(60000 cents), pilot add-on $400/month.\nCheck with our Ops Lead (q_ops) and Finance "
+                                               "Controller (q_finance) before quoting discounts or committing pilot start dates. "
+                                               "Evidence files: ev-ci-gate."}})
+        return super()._answer(name, a)

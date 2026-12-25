@@ -95,10 +95,9 @@ def poll_loop(gate: Gate, relay: McpClient, stop: threading.Event, pool=None) ->
         if not item:
             continue
         mid = item.get("message_id") or item.get("id")
-        try:
-            relay.call("endpoint_inbox_ack", {"message_id": mid})
-        except McpError as ex:
-            log(f"ack failed for {mid}: {ex}")
+        # the ack goes on its own thread: a slow or failed ack (a network timeout) must never hold up
+        # the answer, above all a stop, which has to take effect and be answered at once
+        pool.submit(_ack, relay, mid)
         if item.get("kind") == "webhook":
             body = item.get("body") or {}
             if isinstance(body, str):
@@ -116,12 +115,35 @@ def poll_loop(gate: Gate, relay: McpClient, stop: threading.Event, pool=None) ->
         pool.submit(answer_one, gate, relay, mid, tool, args)
 
 
+def _ack(relay: McpClient, mid: str) -> None:
+    for i in range(3):
+        try:
+            relay.call("endpoint_inbox_ack", {"message_id": mid}, timeout=8)
+            return
+        except McpError as ex:
+            log(f"ack failed for {mid} (try {i + 1}): {ex}")
+            time.sleep(0.5 * (2 ** i))
+
+
+def _reply(relay: McpClient, payload: dict, tries: int = 4) -> None:
+    """endpoint_reply with a short timeout and retries: one dropped connection must not lose an answer."""
+    for i in range(tries):
+        try:
+            relay.call("endpoint_reply", payload, timeout=10)
+            return
+        except McpError as ex:
+            if i == tries - 1:
+                raise
+            log(f"reply for {payload.get('message_id')} failed (try {i + 1}): {ex}; retrying")
+            time.sleep(0.3 * (2 ** i))
+
+
 def answer_one(gate: Gate, relay: McpClient, mid: str, tool: str, args: dict) -> None:
     try:
         t_call = time.time()
         result = gate.answer_fast(tool, args)
         took = time.time() - t_call
-        relay.call("endpoint_reply", {"message_id": mid, "output": result})
+        _reply(relay, {"message_id": mid, "output": result})
         sent = time.time() - t_call - took
         if took > 1.0 or sent > 2.0:
             log(f"slow {tool}: answered in {took:.1f}s, relay reply took {sent:.1f}s")
@@ -130,7 +152,7 @@ def answer_one(gate: Gate, relay: McpClient, mid: str, tool: str, args: dict) ->
     except Exception as ex:  # noqa: BLE001 - always answer, never stay silent
         log(f"{tool} failed: {ex}")
         try:
-            relay.call("endpoint_reply", {"message_id": mid, "error": str(ex)[:300]})
+            _reply(relay, {"message_id": mid, "error": str(ex)[:300]})
         except McpError:
             pass
 
@@ -177,12 +199,12 @@ def main() -> int:
     for mid, tool, args in gate.open(fd):
         try:
             result = fd.call(tool, args)
-            relay.call("endpoint_reply", {"message_id": mid, "output": result})
+            _reply(relay, {"message_id": mid, "output": result})
             log(f"{tool} {mid} (held during startup) -> {json.dumps(result, default=str)[:140]}")
         except Exception as ex:  # noqa: BLE001
             log(f"{tool} failed after startup: {ex}")
             try:
-                relay.call("endpoint_reply", {"message_id": mid, "error": str(ex)[:300]})
+                _reply(relay, {"message_id": mid, "error": str(ex)[:300]})
             except McpError:
                 pass
     try:

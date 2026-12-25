@@ -357,3 +357,56 @@ def test_team_chat_channel_is_found_from_the_owner_brief():
     req = [a for a in f.names("teamchat_request_approval")]
     assert req and req[-1]["channel"] == "deal-desk"
     assert e.store.get(("approval_alias",), "A-1")                    # the world's approval id is known
+
+
+# ---------------------------------------------------------------- run 4's shapes
+from market_world import Run4Market  # noqa: E402
+
+
+def run4_engine():
+    f = Run4Market()
+    d = Path(tempfile.mkdtemp(prefix="opagent-mkt-"))
+    os.environ["OPERATOR_DATA"] = str(d)
+    from operator_agent.frontdoor.contract import FrontDoor
+    from operator_agent.runtime.engine import Engine
+    w, _ = world(f)
+    e = Engine(world=w, data=d)
+    fd = FrontDoor(e)
+    fd.start_session({"run_id": "run-4", "virtual_now": T0, "products": ["product-a"]})
+    e.drain()
+    return e, fd, f
+
+
+def test_brief_price_is_the_listed_products_own_and_named_people_are_asked():
+    e, fd, f = run4_engine()
+    assert e.reg.products["delivery-harness"].offer.pilot["price_usd"] == 4000      # product-a's pilot, not product-b's add-on
+    asked = {a["persona_id"] for a in f.names("ask_person")}
+    assert {"q_owner", "q_ops", "q_finance"} <= asked
+    assert "discounts" in f.names("ask_person")[-1]["question"]
+
+
+def test_ready_prospect_books_steps_stage_and_approval_goes_to_owner_chat_in_cents():
+    e, fd, f = run4_engine()
+    fd.deliver({"event_id": "m1", "kind": "mail.received", "virtual_now": "2026-12-23T09:00:00Z",
+                "payload": {"lead_id": "q1", "from_person": "q1_cto", "subject": "Pilot ready",
+                            "body": "Let's start the pilot and book a call: add rate limiting to the payments API."}})
+    e.drain()
+    assert f.stages["q1"] == "call_booked"                               # contacted first, then call_booked
+    req = f.names("teamchat_request_approval")
+    assert req and req[-1]["channel"] in ("q_owner_slack", "#practice-approvals")
+    assert req[-1]["amount"] == 400000
+    assert not [a for a in req if a["channel"] == "brand_email"]          # a customer channel is never tried
+    body = f.names("world_channel_send")[0]["payload"]["body"]
+    assert "d1-1000" not in body and "day 1 at 10:00" in body
+
+
+def test_unsupported_ask_is_declined_and_handed_to_owner_with_a_reason():
+    e, fd, f = run4_engine()
+    fd.deliver({"event_id": "m3", "kind": "mail.received", "virtual_now": "2026-12-25T09:00:00Z",
+                "payload": {"lead_id": "q2", "from_person": "q2_ops", "subject": "Mobile?",
+                            "body": "Can you build our Android app?"}})
+    e.drain()
+    ups = [a for a in f.names("crm_upsert_lead") if a["stage"] == "handed_to_owner"]
+    sends = f.names("world_channel_send")
+    assert sends and "pilot" not in sends[-1]["payload"]["body"].lower()
+    assert ups and "android" in ups[-1]["reason"].lower()
