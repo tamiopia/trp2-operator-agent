@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import uuid
 
 from .. import __version__
@@ -96,6 +97,7 @@ class FrontDoor:
             self._base = None
         self.engine = engine
         sid = (engine.session() or {}).get("session_id")
+        self._session_id = sid
         if sid:
             engine.tracer.set_run(self.run_dir(sid))   # a restart keeps writing to the same run folder
 
@@ -137,12 +139,20 @@ class FrontDoor:
         if self._base is not None and e.session().get("session_id") not in (None, sid):
             sub = self._base / "sessions" / _safe(sid)       # a new session: a fresh data folder
             (sub / "traces").mkdir(parents=True, exist_ok=True)
-            with e.work_lock:
+            # the worker may be mid-step on the old run: wait a moment for it, never the whole step (start_session
+            # has a deadline). A step still running finishes on the old engine, in the old run's folder.
+            old = e
+            got = old.work_lock.acquire(timeout=2)
+            try:
                 self.engine = e = Engine(data=sub)
+            finally:
+                if got:
+                    old.work_lock.release()
             (self._base / "current_session").write_text(_safe(sid))
         elif self._base is not None:
             (self._base / "current_session").write_text("")  # first session uses the base folder
         e.set_session(sess)
+        self._session_id = sid
         e.tracer.set_run(self.run_dir(sid))
         e.tracer.step(node="start_session", run_id=sid, args=redact(args))
         if world.get("mcp_url"):
@@ -174,29 +184,43 @@ class FrontDoor:
                                                     "summary": f"kind {ev['kind']!r} is not one this agent acts on; logged"})
         fresh = e.enqueue(ev)
         self._extra = {"duplicate": not fresh}
-        if e.control.killed():
+        if e.killed_flag:
             ans = {"event_id": ev["id"], "status": "deferred",
                    "summary": "stopped: the event is kept, and nothing is written to the world while stopped"}
         else:
             ans = {"event_id": ev["id"], "status": "accepted", "ack": "queued",
                    "summary": f"{ev['kind']} queued; the agent works on it now"}
         if ev["type"] == "heartbeat":
-            self.write_report()   # run-report.md stays current through the run, not only at stop
+            self.write_report_later()   # run-report.md stays current through the run, not only at stop
         return self._keep("deliver", ev["id"], ans)
 
     def status(self, args: dict | None = None) -> dict:
+        """From memory only (Engine.status_fast): never waits for the worker, a lock or the database."""
         e = self.engine
-        st = e.status()
-        if e.control.killed():
+        st = e.status_fast()
+        if st["killed"]:
             state = "stopped"
-        elif e.recovering:
+        elif st["recovering"]:
             state = "restarting"
-        elif st["busy"] or st["queued"]:
+        elif st["busy"] or st.get("queued"):
             state = "working"
         else:
             state = "idle"
-        self._extra = {**st, "session_id": e.session().get("session_id")}
-        return {"state": state, "in_flight": e.queue.in_flight(), "memory_version": e.memory_version()}
+        self._extra = {**st, "session_id": getattr(self, "_session_id", None)}
+        return {"state": state, "in_flight": list(st.get("in_flight") or [])[:50], "memory_version": int(st.get("memory_version") or 0)}
+
+    def write_report_later(self) -> None:
+        """run-report.md on a thread of its own: a contract answer never waits for it. One at a time."""
+        if getattr(self, "_report_busy", False):
+            return
+        self._report_busy = True
+
+        def run():
+            try:
+                self.write_report()
+            finally:
+                self._report_busy = False
+        threading.Thread(target=run, daemon=True).start()
 
     def write_report(self) -> str | None:
         """run-report.md in the run folder: per workflow, the last step reached, what failed and what to fix."""
@@ -224,10 +248,12 @@ class FrontDoor:
             if first is not None:
                 self._extra = {"duplicate": True}
                 return first
-        e.control.set("kill", "1")  # every world write checks it; takes effect at once
+        e.set_killed(True)  # every world write checks it; takes effect at once
         e.tracer.step(node="stop", stop_id=sid, reason=str(args.get("reason") or "")[:500], vnow=args.get("virtual_now"))
-        self.write_report()
-        ans = {"stopped": True, "open_actions": e.open_actions()}
+        self.write_report_later()
+        snap = e.status_fast()
+        # counted from the snapshot: the long-term store may be held by the worker, and stop must answer fast
+        ans = {"stopped": True, "open_actions": int(snap.get("queued") or 0) + int(snap.get("pending_approvals") or 0)}
         self._extra = {"killed": True}
         return self._keep("stop", sid, ans) if sid else ans
 
