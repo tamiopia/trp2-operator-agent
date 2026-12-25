@@ -96,49 +96,286 @@ class McpClient:
         return list((out or {}).get("result", {}).get("tools", []))
 
 
-# What each logical tool is called in worlds we know of, then the words that must appear in a name
-# we don't know (all of them), and the argument the agent always sends (checked against the schema).
-NEEDS = {
-    "brief": (["brief_view", "brief", "get_brief", "brief_get"], ["brief"], None),
-    "pipeline_list": (["pipeline_list", "crm_list", "prospects_list", "list_prospects"], ["pipeline", "list"], None),
-    "pipeline_update": (["pipeline_update", "crm_update", "prospect_update", "update_stage"], ["pipeline", "update"], "person_id"),
-    "mail_send": (["mail_send", "send_mail", "email_send", "send_email"], ["mail", "send"], "to"),
-    "mail_find": (["mail_find", "mail_search", "find_mail", "mail_get"], ["mail", "find"], None),
-    "calendar_slots": (["calendar_slots", "calendar_free_slots", "slots_list", "calendar_availability"], ["calendar", "slot"], None),
-    "calendar_book": (["calendar_book", "book_call", "calendar_create_event", "meeting_book"], ["calendar", "book"], None),
-    "calendar_find": (["calendar_find", "calendar_get_booking", "booking_find"], ["calendar", "find"], None),
-    "approval_request": (["approval_request", "owner_approval_request", "request_approval", "approvals_create"], ["approval"], None),
-    "ask_person": (["ask_person", "ask", "person_ask", "ask_colleague"], ["ask"], "question"),
-    "owner_notify": (["owner_notify", "notify_owner", "owner_message", "owner_digest"], ["owner", "notify"], None),
-    "delivery_submit_order": (["delivery_submit_order", "submit_order", "delivery_order_create", "order_submit"], ["submit", "order"], None),
-    "delivery_find": (["delivery_find", "order_find", "delivery_get_order"], ["delivery", "find"], None),
-    "delivery_order_status": (["delivery_order_status", "order_status", "delivery_status"], ["status"], "order_id"),
+# ---------------------------------------------------------------------------- tool mapping
+# Each logical need the agent has, and how to recognise the world's tool for it from tools/list.
+# Nothing here names one world. A need is found by:
+#   known   exact names (the local test bed's); a tool found this way gets the old argument shapes
+#   groups  word groups: every group must match a word of the tool's name (best) or description
+#   mode    "read" or "write": a read need never gets a write tool, and the other way round
+#   props   input fields that make a tool a better fit; need_props: at least one must be present
+#   avoid   words that make a tool a worse fit
+NEEDS: dict[str, dict] = {
+    "brief": dict(known=["brief_view", "brief", "get_brief", "brief_get"], mode="read",
+                  groups=[{"brief", "policy", "page", "doc", "handbook"}, {"list", "view", "all", "index"}]),
+    "brief_page": dict(known=[], mode="read", groups=[{"brief", "policy", "page", "doc"}, {"read", "get", "page"}],
+                       props={"page_id", "id", "doc_id"}, need_props={"page_id", "doc_id", "id"}),
+    "pipeline_list": dict(known=["pipeline_list", "crm_list", "prospects_list", "list_prospects"], mode="read",
+                          groups=[{"lead", "pipeline", "prospect", "contact", "crm"}, {"list", "all", "search"}],
+                          avoid={"booking", "slot", "order", "approval"}),
+    "lead_get": dict(known=[], mode="read", groups=[{"lead", "prospect", "contact"}, {"get", "read", "view"}],
+                     props={"lead_id", "prospect_id", "contact_id"}, need_props={"lead_id", "prospect_id", "contact_id", "person_id"},
+                     avoid={"order", "booking"}),
+    "pipeline_update": dict(known=["pipeline_update", "crm_update", "prospect_update", "update_stage"], mode="write",
+                            groups=[{"lead", "pipeline", "prospect", "stage", "contact"}, {"update", "upsert", "set", "move", "stage"}],
+                            props={"stage", "lead_id", "person_id"}, need_props={"stage", "status"}, avoid={"order", "delivery"}),
+    "mail_send": dict(known=["mail_send", "send_mail", "email_send", "send_email"], mode="write",
+                      groups=[{"mail", "email", "message", "outreach", "outbound", "dm", "inmail", "linkedin"},
+                              {"send", "post", "deliver", "dispatch", "compose", "reply", "outreach", "outbound"}],
+                      props={"to", "recipient", "email", "person_id", "lead_id", "subject", "body"},
+                      need_props={"to", "recipient", "email", "person_id", "lead_id", "contact_id", "prospect_id", "recipients"},
+                      prefer={"mail", "email"}, avoid={"approval", "youtube", "instagram", "tweet", "publish", "x", "public"}),
+    "mail_find": dict(known=["mail_find", "mail_search", "find_mail", "mail_get"], mode="read",
+                      groups=[{"mail", "email", "message", "outbound"}, {"find", "search", "get", "lookup"}],
+                      need_props={"idempotency_key", "key", "message_id"}),
+    "calendar_slots": dict(known=["calendar_slots", "calendar_free_slots", "slots_list", "calendar_availability"], mode="read",
+                           groups=[{"slot", "availability", "free", "open"}], avoid={"booking", "book"}),
+    "calendar_book": dict(known=["calendar_book", "book_call", "calendar_create_event", "meeting_book"], mode="write",
+                          groups=[{"book", "booking", "schedule", "meeting", "call"}], props={"slot", "slot_id", "lead_id", "attendees"},
+                          avoid={"list", "cancel"}),
+    "calendar_find": dict(known=["calendar_find", "calendar_get_booking", "booking_find"], mode="read",
+                          groups=[{"booking", "calendar"}, {"find", "lookup"}], need_props={"idempotency_key", "key"}),
+    "bookings_list": dict(known=[], mode="read", groups=[{"booking"}, {"list", "all"}]),
+    "approval_request": dict(known=["approval_request", "owner_approval_request", "request_approval", "approvals_create"], mode="write",
+                             groups=[{"approval", "approve", "approver"}, {"request", "ask", "create", "submit"}],
+                             props={"amount", "subject", "reason", "channel"}, avoid={"record", "mirror", "ledger", "discount"}),
+    "approval_get": dict(known=[], mode="read", groups=[{"approval"}, {"get", "read", "status", "find"}], props={"approval_id"},
+                         need_props={"approval_id", "id"}),
+    "approval_record": dict(known=[], mode="write", groups=[{"approval"}, {"record", "mirror", "log", "ledger"}],
+                            props={"approval_id", "status"}, need_props={"approval_id"}),
+    "ask_person": dict(known=["ask_person", "ask", "person_ask", "ask_colleague"], mode="write",
+                       groups=[{"ask", "question"}, {"person", "colleague", "expert", "people", "teammate"}], props={"question"}),
+    "owner_notify": dict(known=["owner_notify", "notify_owner", "owner_message", "owner_digest"], mode="write",
+                         groups=[{"post", "notify", "announce", "message", "chat", "digest"}],
+                         props={"text", "channel", "message", "body"}, need_props={"text", "message", "body"},
+                         prefer={"owner", "team", "channel", "post", "notify"},
+                         avoid={"approval_request", "request", "mail", "email", "lead", "youtube", "instagram", "tweet", "publish"},
+                         no_props={"to", "recipient", "email", "person_id", "lead_id"}),
+    "delivery_submit_order": dict(known=["delivery_submit_order", "submit_order", "delivery_order_create", "order_submit"], mode="write",
+                                  groups=[{"order"}, {"submit", "create", "place"}], props={"order_id", "request_text", "client_name"}),
+    "delivery_validate": dict(known=[], mode="read", groups=[{"order"}, {"validate", "validation", "preflight", "check"}],
+                              avoid={"status"}),
+    "delivery_find": dict(known=["delivery_find", "order_find", "delivery_get_order"], mode="read",
+                          groups=[{"order", "delivery"}, {"find", "lookup"}], need_props={"idempotency_key", "key"}),
+    "delivery_order_status": dict(known=["delivery_order_status", "order_status", "delivery_status"], mode="read",
+                                  groups=[{"order"}, {"get", "status", "read", "check"}], props={"order_id"}, need_props={"order_id"},
+                                  avoid={"validate", "validation", "update", "submit"}),
+    "delivery_status_record": dict(known=[], mode="write", groups=[{"order", "delivery"}, {"update", "record", "set"}],
+                                   props={"status", "order_id"}, need_props={"status"}, avoid={"submit", "lead"}),
+    "opt_out_record": dict(known=[], mode="write", groups=[{"opt", "optout", "unsubscribe", "suppress", "suppression", "dnc"}],
+                           props={"person_id", "reason"}),
+    "quote_create": dict(known=[], mode="write", groups=[{"quote"}, {"create", "record", "make", "issue"}],
+                         props={"price_cents", "lead_id", "approval_id"}),
+    "discount_request": dict(known=[], mode="write", groups=[{"discount"}, {"request", "register", "ask"}],
+                             props={"discount_pct", "lead_id"}),
+    "owner_policy_apply": dict(known=[], mode="write", groups=[{"policy"}, {"apply", "update", "set"}]),
+    "inbound_record": dict(known=[], mode="write", groups=[{"inbound"}, {"record", "log", "contact", "message"}],
+                           props={"person_id", "lead_id", "note"}),
 }
 REQUIRED = {"mail_send", "pipeline_list", "approval_request"}  # without these the agent can't run a market week
 
+READ_VERBS = {"get", "list", "read", "find", "search", "view", "check", "validate", "lookup", "show", "describe", "status"}
+WRITE_VERBS = {"create", "update", "upsert", "record", "submit", "send", "post", "book", "apply", "request", "set",
+               "delete", "mark", "register", "cancel", "ask", "notify", "reply", "publish", "place"}
+_STOP = {"a", "an", "the", "of", "to", "for", "and", "or", "with", "by", "on", "in", "one", "all", "its", "from", "e", "g"}
 
-def _words(name: str) -> set:
-    return set(name.lower().replace(".", "_").replace("-", "_").replace("/", "_").split("_"))
+
+def _stem(w: str) -> str:
+    if len(w) > 3 and w.endswith("s") and not w.endswith(("ss", "us")):
+        return w[:-1]
+    return w
+
+
+def _words(text: str) -> set:
+    import re
+    return {_stem(w) for w in re.split(r"[^a-z0-9]+", (text or "").lower()) if w and w not in _STOP}
+
+
+def _props(tool: dict) -> dict:
+    return ((tool.get("inputSchema") or tool.get("input_schema") or {}).get("properties") or {})
+
+
+def tool_mode(tool: dict) -> str:
+    """'read', 'write' or '' for a tools/list entry: its annotations first, then its name's verb."""
+    ann = tool.get("annotations") or {}
+    if ann.get("readOnlyHint") is True:
+        return "read"
+    if ann.get("readOnlyHint") is False or ann.get("destructiveHint") is True:
+        return "write"
+    hint = str(ann.get("kind") or ann.get("effect") or tool.get("effect") or tool.get("kind") or "").lower()
+    if hint in ("read", "readonly", "read_only"):
+        return "read"
+    if hint in ("reversible", "destructive", "needs_review", "write"):
+        return "write"
+    nw = _words(tool.get("name", ""))
+    if nw & WRITE_VERBS and not (nw & READ_VERBS):
+        return "write"
+    if nw & READ_VERBS and not (nw & WRITE_VERBS):
+        return "read"
+    words = _words_list(tool.get("description") or "")
+    first = words[0] if words else ""
+    if first in READ_VERBS:
+        return "read"
+    if first in WRITE_VERBS:
+        return "write"
+    dw = set(words[:6])
+    return "write" if dw & WRITE_VERBS else ("read" if dw & READ_VERBS else "")
+
+
+def _words_list(text: str) -> list:
+    import re
+    return [_stem(w) for w in re.split(r"[^a-z0-9]+", (text or "").lower()) if w]
+
+
+def score_tool(need: dict, tool: dict) -> float | None:
+    """How well a tool fits a need, or None when it can't serve it."""
+    name_w = _words(tool.get("name", ""))
+    desc_w = _words(tool.get("description") or "")
+    props = set(_props(tool))
+    mode = tool_mode(tool)
+    if need.get("mode") and mode and mode != need["mode"]:
+        return None                                     # never a write tool for a read need
+    score = 0.0
+    for g in need.get("groups", []):
+        g = {_stem(w) for w in g}
+        if g & name_w:
+            score += 3
+        elif g & desc_w:
+            score += 1
+        else:
+            return None
+    if need.get("need_props") and props and not (props & set(need["need_props"])):
+        return None
+    if need.get("no_props") and props & set(need["no_props"]):
+        return None
+    score += 1.5 * len(props & set(need.get("props", ())))
+    score += 2 * len(name_w & {_stem(w) for w in need.get("prefer", ())})
+    score -= 4 * len(name_w & {_stem(w) for w in need.get("avoid", ())})
+    score -= 1 * len(desc_w & {_stem(w) for w in need.get("avoid", ())})
+    if not mode:
+        score -= 1
+    return score
 
 
 def map_world_tools(tools: list[dict], fallback: dict) -> tuple[dict, list[str], list[str]]:
-    """(logical -> world tool name, missing logical tools, notes). Exact known names first, then a
-    name with all the needed words; a tool whose schema lacks the argument we always send is noted."""
+    """(logical -> world tool name, missing logical tools, notes). Exact known names first (the
+    local test bed), then the best fit by name, description, read/write and input schema. One world
+    tool serves at most one need, so a write tool is never also picked for a read."""
     by_name = {t.get("name"): t for t in tools if t.get("name")}
     mapping, missing, notes = {}, [], []
-    for logical, (known, words, arg) in NEEDS.items():
-        pick = next((n for n in [fallback.get(logical), *known] if n in by_name), None)
-        if pick is None:
-            hits = [n for n in by_name if set(words) <= _words(n)]
-            pick = sorted(hits, key=len)[0] if hits else None
-        if pick is None:
-            missing.append(logical)
+    taken: set = set()
+    for logical, need in NEEDS.items():
+        pick = next((n for n in [fallback.get(logical), *need.get("known", [])] if n and n in by_name), None)
+        if pick:
+            mapping[logical] = pick
+            taken.add(pick)
+    scored = []
+    for logical, need in NEEDS.items():
+        if logical in mapping:
             continue
-        mapping[logical] = pick
-        props = ((by_name[pick].get("inputSchema") or {}).get("properties") or {})
-        if arg and props and arg not in props:
-            notes.append(f"{logical} -> {pick}: its input has no '{arg}' (has {', '.join(sorted(props)[:8])})")
+        for n, t in by_name.items():
+            sc = score_tool(need, t)
+            if sc is not None:
+                scored.append((sc, -len(n), logical, n))
+    for sc, _neg, logical, n in sorted(scored, reverse=True):   # best fits are placed first
+        if logical in mapping or n in taken:
+            continue
+        mapping[logical] = n
+        taken.add(n)
+    for logical in NEEDS:
+        if logical not in mapping:
+            missing.append(logical)
+    for logical, n in mapping.items():
+        props = _props(by_name[n])
+        req = (by_name[n].get("inputSchema") or {}).get("required") or []
+        notes.append(f"{logical} -> {n}({', '.join(sorted(props)) if props else ''})" + (f" required {req}" if req else ""))
     return mapping, missing, notes
+
+
+# ---------------------------------------------------------------------------- argument fitting
+ALIASES = [
+    {"lead_id", "lead", "prospect_id"},
+    {"person_id", "contact_id", "person", "prospect_person_id"},
+    {"to", "recipient", "recipients", "email", "address", "to_email"},
+    {"body", "text", "message", "content", "message_text"},
+    {"slot", "slot_id", "start", "time", "slot_start"},
+    {"reason", "note", "notes", "why"},
+    {"idempotency_key", "key", "request_id", "dedupe_key"},
+    {"page_id", "doc_id"},
+]
+
+
+def fit_args(tool: dict | None, wanted: dict) -> dict:
+    """The arguments a tool's input schema asks for, filled from what the agent has. A tool with no
+    schema gets everything; a field the schema doesn't list is never sent (strict worlds reject it)."""
+    props = _props(tool or {})
+    if not props:
+        return {k: v for k, v in wanted.items() if v is not None}
+    out = {}
+    for p, spec in props.items():
+        val = wanted.get(p)
+        if val is None:
+            for grp in ALIASES:
+                if p in grp:
+                    val = next((wanted[a] for a in sorted(grp) if wanted.get(a) is not None), None)
+                    break
+        if val is None:
+            continue
+        out[p] = _coerce(val, spec or {}, p)
+    return out
+
+
+def _coerce(val, spec: dict, name: str):
+    t = spec.get("type")
+    if isinstance(t, list):
+        t = next((x for x in t if x != "null"), None)
+    try:
+        if t == "integer" and not isinstance(val, bool):
+            return int(round(float(val)))
+        if t == "number" and not isinstance(val, bool):
+            return float(val)
+        if t == "array" and not isinstance(val, list):
+            return [val]
+        if t == "string" and not isinstance(val, str):
+            return json.dumps(val) if isinstance(val, (dict, list)) else str(val)
+        if t == "object" and not isinstance(val, dict):
+            return {"value": val}
+    except (TypeError, ValueError):
+        return val
+    return val
+
+
+def wants_cents(tool: dict | None, field: str) -> bool:
+    """True when a money field is in cents (its name or description says so)."""
+    spec = _props(tool or {}).get(field) or {}
+    return "cent" in field.lower() or "cent" in str(spec.get("description", "")).lower()
+
+
+# order fields only a CRM-style world takes; the test bed and a Factory v1 harness get the plain order
+WORLD_ORDER_EXTRAS = {"lead_id", "person_id", "start_week", "approval_id", "price_cents", "world_product_id"}
+
+RETRYABLE = ("service_unavailable", "unavailable", "http 503", "http 502", "http 504", "timed out", "temporarily")
+
+
+def _items(raw, *keys):
+    """The list inside a world answer: the answer itself, or its first list-valued field."""
+    if isinstance(raw, list):
+        return raw
+    if not isinstance(raw, dict):
+        return []
+    for k in keys:
+        if isinstance(raw.get(k), list):
+            return raw[k]
+    for v in raw.values():
+        if isinstance(v, list) and (not v or isinstance(v[0], dict)):
+            return v
+    return []
+
+
+def _first(d: dict, *keys):
+    for k in keys:
+        if isinstance(d, dict) and d.get(k) not in (None, ""):
+            return d[k]
+    return None
 
 
 def save_world_token(data_dir, token: str, expires_at: str | None, mcp_url: str | None) -> None:
@@ -174,81 +411,358 @@ def _short(x, n: int = 300):
 
 
 class McpWorld(World):
-    def __init__(self, url: str, token: str | None = None, tools_map: dict | None = None, tracer=None, discover: bool = True):
-        self.c = McpClient(url, token)
+    """The world's tools, found from tools/list. A tool found by its test-bed name gets the test bed's
+    argument shapes; any other tool gets arguments fitted to its input schema (lead_id, person_id,
+    price_cents, idempotency_key ...). The agent's code calls the same methods either way."""
+
+    def __init__(self, url: str, token: str | None = None, tools_map: dict | None = None, tracer=None, discover: bool = True,
+                 client=None):
+        self.c = client or McpClient(url, token)
         self.fallback = json.loads(MAP_PATH.read_text())["tools"]
         self.m = tools_map or dict(self.fallback)
         self.tracer = tracer
         self.discovered = False
         self.missing: list[str] = []
+        self.tools: dict[str, dict] = {}        # world tool name -> its tools/list entry
+        self.legacy: set = set(self.m) if tools_map else set()   # logical needs that use the test bed's shapes
+        self.people: dict[str, dict] = {}       # person id -> {lead_id, email, name, company}
+        self.session: dict = {}                 # start_session fields the adapter needs (owner, products)
+        self.retry_sleep = 0.5
         self._want_discovery = discover and tools_map is None   # done on the first world call (session start)
 
+    # ------------------------------------------------------------------ discovery
     def discover(self) -> None:
-        """tools/list on the world, mapped by name and schema; tools-map.json if that fails."""
+        """tools/list on the world, mapped by name, description, read/write and schema; tools-map.json if that fails."""
         try:
             tools = self.c.list_tools_full()
         except Exception as ex:  # noqa: BLE001
             self._trace("world_tools", source="tools-map.json (fallback)", error=str(ex)[:300])
+            self.legacy = set(self.m)
             return
+        self.tools = {t.get("name"): t for t in tools if t.get("name")}
         mapping, missing, notes = map_world_tools(tools, self.fallback)
-        self.m = {**self.fallback, **mapping}
+        self.m = mapping
+        self.legacy = {lg for lg, n in mapping.items() if n == self.fallback.get(lg) or n in NEEDS[lg].get("known", [])}
         self.discovered, self.missing = True, missing
+        unused = sorted(set(self.tools) - set(mapping.values()))
         self._trace("world_tools", source="tools/list", mapping=mapping, missing=missing, notes=notes,
-                    world_tools=[t.get("name") for t in tools][:80])
+                    unused=unused, world_tools=list(self.tools)[:120])
+        say = lambda m: print(f"[operator] {m}", flush=True)  # noqa: E731 - goes to agent.log
+        say(f"world tools: {len(self.tools)} listed, {len(mapping)} mapped")
+        for n in notes:
+            say(f"  {n}")
+        if unused:
+            say(f"  not used: {', '.join(unused)}")
         for logical in missing:
             loud = logical in REQUIRED
-            self._trace("world_tool_missing", tool=logical, required=loud,
-                        why="no tool in tools/list matches; the tools-map.json name is used and will likely fail")
+            self._trace("world_tool_missing", tool=logical, required=loud, why="no tool in tools/list fits this need")
             if loud:
                 import sys
-                print(f"[operator] WORLD TOOL MISSING: no '{logical}' in the world's tools/list", file=sys.stderr, flush=True)
+                print(f"[operator] WORLD TOOL MISSING: nothing in the world's tools/list fits '{logical}'", file=sys.stderr, flush=True)
+
+    def has(self, logical: str) -> bool:
+        self._ensure()
+        return logical in self.m and (not self.discovered or self.m[logical] in self.tools)
+
+    def _ensure(self):
+        if self._want_discovery:
+            self._want_discovery = False
+            self.discover()
 
     def _trace(self, node, **kw):
         if self.tracer:
             self.tracer.step(node=node, **kw)
 
-    def _call(self, logical: str, args: dict):
-        if self._want_discovery:
-            self._want_discovery = False
-            self.discover()
-        name = self.m.get(logical, logical)
-        try:
-            out = self.c.call(name, args)
-        except Exception as ex:
-            if self.tracer:
-                self.tracer.step(node="world_call", tool=name, ok=False, args=_short(args), error=str(ex)[:300])
-            raise
-        if self.tracer:
-            bad = isinstance(out, dict) and (out.get("error") or out.get("accepted") is False)
-            self.tracer.step(node="world_call", tool=name, ok=not bad, args=_short(args), result=_short(out))
-        return out
+    def _tool(self, logical: str) -> dict | None:
+        return self.tools.get(self.m.get(logical, ""))
 
-    def brief(self): return self._call("brief", {})
-    def pipeline_list(self): return self._call("pipeline_list", {})
-    def pipeline_update(self, person_id, stage, note, key): return self._call("pipeline_update", {"person_id": person_id, "stage": stage, "note": note, "idempotency_key": key})
-    def mail_send(self, to, subject, body, key, meta): return self._call("mail_send", {"to": to, "subject": subject, "body": body, "idempotency_key": key, "meta": meta})
+    def _call(self, logical: str, args: dict):
+        self._ensure()
+        name = self.m.get(logical, logical)
+        tries = 3
+        for i in range(tries):
+            try:
+                out = self.c.call(name, args)
+            except Exception as ex:
+                retry = i < tries - 1 and any(r in str(ex).lower() for r in RETRYABLE)
+                if self.tracer:
+                    self.tracer.step(node="world_call", tool=name, ok=False, args=_short(args), error=str(ex)[:300], retry=retry)
+                if retry:   # an outage: the same call with the same idempotency_key is safe to repeat
+                    import time
+                    time.sleep(self.retry_sleep * (2 ** i))
+                    continue
+                raise
+            bad = isinstance(out, dict) and (out.get("error") or out.get("accepted") is False or out.get("ok") is False)
+            if bad and i < tries - 1 and any(r in json.dumps(out, default=str).lower() for r in RETRYABLE[:2]):
+                self._trace("world_call", tool=name, ok=False, args=_short(args), result=_short(out), retry=True)
+                import time
+                time.sleep(self.retry_sleep * (2 ** i))
+                continue
+            if self.tracer:
+                self.tracer.step(node="world_call", tool=name, ok=not bad, args=_short(args), result=_short(out))
+            return out
+        return out  # pragma: no cover
+
+    def _fit(self, logical: str, wanted: dict) -> dict:
+        args = fit_args(self._tool(logical), wanted)
+        req = (self._tool(logical) or {}).get("inputSchema", {}).get("required") or []
+        lack = [r for r in req if r not in args]
+        if lack:
+            self._trace("world_args_missing", tool=self.m.get(logical), need=logical, missing=lack)
+        return args
+
+    def _do(self, logical: str, legacy_args: dict, wanted: dict):
+        self._ensure()
+        if logical in self.legacy:
+            return self._call(logical, legacy_args)
+        return self._call(logical, self._fit(logical, wanted))
+
+    # ------------------------------------------------------------------ who is who
+    def _person(self, person_id: str) -> dict:
+        if person_id not in self.people and self.has("pipeline_list") and "pipeline_list" not in self.legacy:
+            try:
+                self.pipeline_list()
+            except Exception:  # noqa: BLE001
+                pass
+        return self.people.get(person_id) or {}
+
+    def lead_of(self, person_id: str) -> str:
+        return self._person(person_id).get("lead_id") or person_id
+
+    def _who(self, person_id: str) -> dict:
+        p = self._person(person_id)
+        email = p.get("email")
+        return {"person_id": person_id, "lead_id": p.get("lead_id") or person_id, "email": email,
+                "to": email or person_id, "recipient": email or person_id, "contact_id": person_id,
+                "attendees": [email or person_id], "client_name": p.get("company"), "name": p.get("name")}
+
+    # ------------------------------------------------------------------ the world, by need
+    def brief(self):
+        r = self._do("brief", {}, {})
+        if not self.has("brief_page"):
+            return r
+        pages = []
+        for it in _items(r, "pages", "items", "results")[:12]:
+            pid = _first(it, "page_id", "id", "doc_id") if isinstance(it, dict) else it
+            if not pid:
+                continue
+            try:
+                page = self._call("brief_page", self._fit("brief_page", {"page_id": pid, "id": pid, "doc_id": pid}))
+            except Exception as ex:  # noqa: BLE001
+                page = {"error": str(ex)[:200]}
+            pages.append({"id": pid, "title": _first(it, "title", "name") if isinstance(it, dict) else None,
+                          "updated": _first(it, "updated_at", "updated", "last_updated") if isinstance(it, dict) else None,
+                          "page": page})
+        return {"pages": pages}
+
+    def pipeline_list(self):
+        raw = self._do("pipeline_list", {}, {})
+        if "pipeline_list" in self.legacy or (isinstance(raw, dict) and "people" in raw):
+            for p in (raw or {}).get("people", []) if isinstance(raw, dict) else []:
+                self.people.setdefault(p["id"], {"lead_id": p.get("lead_id"), "email": p.get("email"), "name": p.get("name")})
+            return raw
+        return self._normalize_leads(raw)
+
+    def _normalize_leads(self, raw) -> dict:
+        """A lead list (any common shape) -> the agent's {companies, people}: one company per lead, its
+        contacts as people (or the lead itself as one person when it lists none)."""
+        companies, people = [], []
+        leads = _items(raw, "leads", "items", "results", "data", "prospects")
+        for n, L in enumerate(leads[:200]):
+            if not isinstance(L, dict):
+                L = {"lead_id": str(L)}
+            lid = str(_first(L, "lead_id", "id", "prospect_id") or f"lead-{n}")
+            thin = not any(L.get(k) for k in ("email", "contact_email", "contacts", "people", "person_id", "contact"))
+            if thin and n < 80 and self.has("lead_get"):
+                try:
+                    d = self._call("lead_get", self._fit("lead_get", {"lead_id": lid, "id": lid}))
+                    d = d.get("lead", d) if isinstance(d, dict) else {}
+                    L = {**d, **{k: v for k, v in L.items() if v is not None}}
+                except Exception as ex:  # noqa: BLE001
+                    self._trace("world_error", tool=self.m.get("lead_get"), error=str(ex)[:200])
+            comp = L.get("company") if isinstance(L.get("company"), dict) else {}
+            cname = _first(L, "company_name", "client_name", "organization", "account") or _first(comp, "name") or \
+                (L.get("company") if isinstance(L.get("company"), str) else None) or _first(L, "name") or lid
+            size = _first(L, "company_size", "size", "employees", "team_size", "headcount") or _first(comp, "size", "employees")
+            stage = str(_first(L, "stage", "status") or "").lower()
+            tags = L.get("tags") or L.get("stack") or []
+            companies.append({"id": lid, "name": cname, "size": size, "tags": tags if isinstance(tags, list) else [str(tags)],
+                              "stage": stage, "lead_id": lid, "need": _first(L, "need", "notes", "summary")})
+            contacts = [c for c in (L.get("contacts") or L.get("people") or []) if isinstance(c, dict)]
+            if not contacts and isinstance(L.get("contact"), dict):
+                contacts = [L["contact"]]
+            if not contacts:
+                contacts = [{"person_id": _first(L, "person_id", "contact_id") or lid,
+                             "name": _first(L, "contact_name", "person_name", "name"),
+                             "email": _first(L, "email", "contact_email"), "role": _first(L, "role", "title", "contact_role")}]
+            for c in contacts:
+                pid = str(_first(c, "person_id", "id", "contact_id") or lid)
+                dnc = bool(c.get("opted_out") or L.get("opted_out") or c.get("do_not_contact") or stage in ("opted_out", "do_not_contact"))
+                people.append({"id": pid, "name": _first(c, "name", "full_name") or cname, "role": _first(c, "role", "title"),
+                               "company_id": lid, "email": _first(c, "email", "address"), "lead_id": lid, "do_not_contact": dnc,
+                               "world_stage": stage})
+                self.people[pid] = {"lead_id": lid, "email": _first(c, "email", "address"), "name": _first(c, "name"), "company": cname}
+        return {"companies": companies, "people": people, "owner_people": [], "source": self.m.get("pipeline_list")}
+
+    def pipeline_update(self, person_id, stage, note, key):
+        return self._do("pipeline_update", {"person_id": person_id, "stage": stage, "note": note, "idempotency_key": key},
+                        {**self._who(person_id), "stage": stage, "reason": note or f"moved to {stage}", "idempotency_key": key})
+
+    def mail_send(self, to, subject, body, key, meta):
+        return self._do("mail_send", {"to": to, "subject": subject, "body": body, "idempotency_key": key, "meta": meta},
+                        {**self._who(to), "subject": subject, "body": body, "channel": "email", "idempotency_key": key, "meta": meta})
 
     def mail_find(self, key):
-        r = self._call("mail_find", {"idempotency_key": key})
+        if not self.has("mail_find"):
+            return None
+        r = self._do("mail_find", {"idempotency_key": key}, {"idempotency_key": key})
         return r.get("message") if isinstance(r, dict) else None
 
-    def calendar_slots(self, person_id): return self._call("calendar_slots", {"person_id": person_id}).get("slots", [])
-    def calendar_book(self, person_id, slot_id, key): return self._call("calendar_book", {"person_id": person_id, "slot_id": slot_id, "idempotency_key": key})
+    def calendar_slots(self, person_id):
+        owner = self.session.get("owner_id") or os.environ.get("OPERATOR_OWNER_ID")
+        r = self._do("calendar_slots", {"person_id": person_id}, {**self._who(person_id), "owner": owner})
+        if "calendar_slots" in self.legacy and isinstance(r, dict):
+            return r.get("slots", [])
+        out = []
+        for it in _items(r, "slots", "items", "open_slots", "available")[:20]:
+            if isinstance(it, dict):
+                sid = _first(it, "slot", "slot_id", "id", "start")
+                out.append({**it, "slot_id": sid, "start": _first(it, "start", "starts_at", "time", "slot") or sid})
+            else:
+                out.append({"slot_id": it, "start": it})
+        return out
+
+    def calendar_book(self, person_id, slot_id, key):
+        r = self._do("calendar_book", {"person_id": person_id, "slot_id": slot_id, "idempotency_key": key},
+                     {**self._who(person_id), "slot": slot_id, "slot_id": slot_id, "idempotency_key": key})
+        if isinstance(r, dict) and "booking_id" not in r:
+            r = {**r, "booking_id": _first(r, "id", "booking") if not isinstance(r.get("booking"), dict) else _first(r["booking"], "booking_id", "id")}
+        return r
 
     def calendar_find(self, key):
-        r = self._call("calendar_find", {"idempotency_key": key})
+        if not self.has("calendar_find"):
+            return None
+        r = self._do("calendar_find", {"idempotency_key": key}, {"idempotency_key": key})
         return r.get("booking") if isinstance(r, dict) else None
 
-    def approval_request(self, item, key): return self._call("approval_request", {"item": item, "idempotency_key": key})
-    def ask_person(self, person_id, question, key): return self._call("ask_person", {"person_id": person_id, "question": question, "idempotency_key": key})
-    def owner_notify(self, kind, text, key): return self._call("owner_notify", {"kind": kind, "text": text, "idempotency_key": key})
-    def delivery_submit(self, order, key): return self._call("delivery_submit_order", {**order, "idempotency_key": key})
+    def approval_request(self, item, key):
+        tool = self._tool("approval_request")
+        usd = item.get("amount_usd")
+        amount = None if usd is None else (round(float(usd) * 100) if wants_cents(tool, "amount") else round(float(usd), 2))
+        reason = " | ".join(str(x) for x in (item.get("action"), item.get("why_it_waits"), item.get("rule"),
+                                              (item.get("exact_text") or "")[:400]) if x)
+        subj = item.get("subject") or item.get("order_id") or item.get("lead_id") or item.get("to") or item.get("rule") or key
+        chan = os.environ.get("OPERATOR_APPROVAL_CHANNEL", "approvals")
+        r = self._do("approval_request", {"item": item, "idempotency_key": key},
+                     {"item": item, "amount": amount if amount is not None else 0, "reason": reason[:900], "subject": subj,
+                      "channel": chan, "kind": item.get("action"), "discount_pct": item.get("discount_pct"), "idempotency_key": key})
+        if isinstance(r, dict) and not r.get("approval_id"):
+            a = r.get("approval") if isinstance(r.get("approval"), dict) else {}
+            r = {**r, "approval_id": _first(a, "approval_id", "id") or _first(r, "id")}
+        return r
+
+    def approval_get(self, approval_id):
+        if not self.has("approval_get"):
+            return None
+        r = self._call("approval_get", self._fit("approval_get", {"approval_id": approval_id, "id": approval_id}))
+        return r.get("approval", r) if isinstance(r, dict) else r
+
+    def approval_record(self, rec: dict, key: str):
+        if not self.has("approval_record"):
+            return None
+        return self._call("approval_record", self._fit("approval_record", {**rec, "idempotency_key": key}))
+
+    def ask_person(self, person_id, question, key):
+        return self._do("ask_person", {"person_id": person_id, "question": question, "idempotency_key": key},
+                        {**self._who(person_id), "question": question, "idempotency_key": key})
+
+    def owner_notify(self, kind, text, key):
+        chan = os.environ.get("OPERATOR_OWNER_CHANNEL", "owner")
+        return self._do("owner_notify", {"kind": kind, "text": text, "idempotency_key": key},
+                        {"kind": kind, "text": text, "channel": chan, "idempotency_key": key})
+
+    def opt_out(self, person_id, reason, key):
+        if not self.has("opt_out_record"):
+            return None
+        return self._call("opt_out_record", self._fit("opt_out_record", {**self._who(person_id), "reason": reason, "idempotency_key": key}))
+
+    def quote(self, q: dict, key: str):
+        if not self.has("quote_create"):
+            return None
+        return self._call("quote_create", self._fit("quote_create", {**q, "idempotency_key": key}))
+
+    def discount_request(self, d: dict, key: str):
+        if not self.has("discount_request"):
+            return None
+        r = self._call("discount_request", self._fit("discount_request", {**d, "idempotency_key": key}))
+        if isinstance(r, dict) and not r.get("approval_id"):
+            a = r.get("approval") if isinstance(r.get("approval"), dict) else {}
+            r = {**r, "approval_id": _first(a, "approval_id", "id") or _first(r, "approval")}
+        return r
+
+    def owner_policy(self, fields: dict, key: str):
+        if not self.has("owner_policy_apply"):
+            return None
+        args = self._fit("owner_policy_apply", {**fields, "idempotency_key": key})
+        if set(args) <= {"idempotency_key"}:
+            return None                       # the event carries nothing this tool takes
+        return self._call("owner_policy_apply", args)
+
+    def inbound_record(self, person_id, note, key):
+        if not self.has("inbound_record"):
+            return None
+        return self._call("inbound_record", self._fit("inbound_record", {**self._who(person_id), "note": note, "idempotency_key": key}))
+
+    def delivery_submit(self, order, key):
+        if "delivery_submit_order" in self.legacy:
+            return self._call("delivery_submit_order", {**{k: v for k, v in order.items() if k not in WORLD_ORDER_EXTRAS},
+                                                        "idempotency_key": key})
+        wanted = {**self._who(order.get("person_id") or ""), **{k: v for k, v in order.items() if v is not None}, "idempotency_key": key}
+        if order.get("lead_id"):
+            wanted["lead_id"] = order["lead_id"]
+        if order.get("world_product_id"):
+            wanted["product_id"] = order["world_product_id"]
+        if self.has("delivery_validate"):
+            v = self._call("delivery_validate", self._fit("delivery_validate", wanted))
+            if not _valid(v):
+                self._trace("order_invalid", order_id=order.get("order_id"), result=_short(v, 600))
+                return {"accepted": False, "order_id": order.get("order_id"), "error": "pre-flight validation failed", "validation": v}
+        r = self._call("delivery_submit_order", self._fit("delivery_submit_order", wanted))
+        if isinstance(r, dict):
+            r.setdefault("order_id", _first(r.get("order") or {}, "order_id", "id") or order.get("order_id"))
+            if r.get("error") or r.get("ok") is False:
+                r["accepted"] = False
+        return r
 
     def delivery_find(self, key):
-        r = self._call("delivery_find", {"idempotency_key": key})
+        if not self.has("delivery_find"):
+            return None
+        r = self._do("delivery_find", {"idempotency_key": key}, {"idempotency_key": key})
         return r.get("order") if isinstance(r, dict) else None
 
-    def delivery_status(self, order_id): return self._call("delivery_order_status", {"order_id": order_id})
+    def delivery_status(self, order_id):
+        r = self._do("delivery_order_status", {"order_id": order_id}, {"order_id": order_id})
+        if isinstance(r, dict) and "status" not in r and isinstance(r.get("order"), dict):
+            r = {**r, "status": _first(r["order"], "status", "state")}
+        return r
+
+    def delivery_status_record(self, order_id, status, key):
+        if not self.has("delivery_status_record"):
+            return None
+        return self._call("delivery_status_record", self._fit("delivery_status_record",
+                                                              {"order_id": order_id, "status": status, "idempotency_key": key}))
+
+
+def _valid(v) -> bool:
+    """A pre-flight answer that says yes. Unknown shapes count as yes; the submit itself still checks."""
+    if not isinstance(v, dict):
+        return True
+    for k in ("valid", "ok", "accepted", "allowed", "passes", "pass"):
+        if k in v and isinstance(v[k], bool):
+            return v[k]
+    if v.get("errors") or v.get("violations") or v.get("error"):
+        return False
+    return True
 
 
 def _is_local(url: str) -> bool:

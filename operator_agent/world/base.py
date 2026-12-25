@@ -23,3 +23,16 @@ class World:
     def delivery_submit(self, order: dict, key: str) -> dict: raise NotImplementedError
     def delivery_find(self, key: str) -> dict | None: raise NotImplementedError
     def delivery_status(self, order_id: str) -> dict: raise NotImplementedError
+
+    # Optional ledger tools a world may have (a CRM's opt-out list, quotes, approval mirror, owner
+    # policy, order status). A world without them answers None, and the agent goes on without them.
+    def lead_of(self, person_id: str) -> str: return person_id
+    def opt_out(self, person_id: str, reason: str, key: str): return None
+    def quote(self, q: dict, key: str): return None
+    def discount_request(self, d: dict, key: str): return None
+    def approval_get(self, approval_id: str): return None
+    def approval_record(self, rec: dict, key: str): return None
+    def owner_policy(self, fields: dict, key: str): return None
+    def delivery_status_record(self, order_id: str, status: str, key: str): return None
+    def inbound_record(self, person_id: str, note: str, key: str): return None
+    def has(self, logical: str) -> bool: return False

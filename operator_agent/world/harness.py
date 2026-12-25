@@ -38,7 +38,9 @@ class HarnessAdapter:
 
     def submit(self, fields: dict, key: str) -> dict:
         if self._direct:
-            r = self._direct.call("submit_order", {**fields, "idempotency_key": key}, timeout=60)
+            from .mcp import WORLD_ORDER_EXTRAS
+            plain = {k: v for k, v in fields.items() if k not in WORLD_ORDER_EXTRAS}
+            r = self._direct.call("submit_order", {**plain, "idempotency_key": key}, timeout=60)
             r.setdefault("order_id", fields["order_id"])
             self._sent[key] = r
             return r

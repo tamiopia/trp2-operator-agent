@@ -9,6 +9,7 @@
   python -m operator_agent why <person>   one prospect's decision timeline from the traces
   python -m operator_agent report [session_id]   run-report.md for a Sim Hours run (default: the latest); every
                                           step of the run is in OPERATOR_DATA/runs/<session_id>/steps.jsonl
+  python -m operator_agent world-tools    the current run's world: its tools/list and which tool the agent uses for each need
   python -m operator_agent digest         today's owner digest
   python -m operator_agent export-memory <dir>   write the long-term memory to JSON (memory/ exports)
   python -m operator_agent schemas        write JSON Schemas of the registries to registries/schemas/
@@ -62,6 +63,19 @@ def main(argv: list[str]) -> int:
                 ok = False
                 print(f"{name}:{model}: FAILED {type(ex).__name__}: {ex}")
         return 0 if ok else 1
+    if cmd == "world-tools":
+        from .frontdoor.contract import FrontDoor
+        fd = FrontDoor()
+        w = fd.engine.world
+        if not hasattr(w, "discover"):
+            print("this world has no tools/list (sandbox)")
+            return 1
+        w._want_discovery = False
+        w.discover()   # prints the mapping
+        from .world.mcp import REQUIRED
+        miss = [m for m in w.missing if m in REQUIRED]
+        print("MISSING (required): " + ", ".join(miss) if miss else "every required need has a tool")
+        return 1 if miss else 0
     if cmd == "report":
         from .config import data_dir
         from .observability.report import write_report
