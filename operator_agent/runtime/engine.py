@@ -460,7 +460,11 @@ class Engine:
             self.enqueue({"id": f"pilot.signed:{order_key}", "type": "pilot.signed", "order_key": order_key, "person_id": to,
                           "text": a.get("request_text", ""), "virtual_now": now})
             memory.pipeline_put(s, to, stage="pilot_signed")
-            return {"pilot_signed": order_key}
+            out = {"pilot_signed": order_key}
+            ev0 = state.get("event") or {}
+            if ev0.get("type") == "mail.reply" and to and not memory.is_opted_out(s, to):
+                out.update(self._pilot_ack(base, to, ev0.get("text") or ""))
+            return out
         if kind == "submit_order":
             order_key = state["subject"]
             order = s.get(("orders",), order_key).value
@@ -547,6 +551,42 @@ class Engine:
             meta["discount_pct"] = 0
             self.tracer.step(node="quote_refused", person=to, discount_pct=disc, result=json.dumps(r, default=str)[:400])
         return a
+
+    def _pilot_ack(self, base: str, to: str, text: str) -> dict:
+        """A person who writes that they are ready gets an answer at once: their call booked when they ask
+        for one (the first open slot), and a short, true note that the order waits for the owner."""
+        out: dict = {}
+        slot = None
+        if re.search(r"\b(call|meeting|demo|chat|talk)\b", text, re.I) and self.world.has("calendar_book"):
+            try:
+                slots = self.world.calendar_slots(to) or []
+                slot = next((x.get("slot_id") or x.get("start") for x in slots if isinstance(x, dict)), None) or \
+                    next((x for x in slots if isinstance(x, str)), None)
+                if slot:
+                    bk = self.run_once(f"{base}:book", "book_call", {"to": to, "slot": slot},
+                                       lambda k: self.world.calendar_book(to, slot, k), self.world.calendar_find)
+                    if isinstance(bk, dict) and (bk.get("error") or bk.get("ok") is False):
+                        slot = None
+                    else:
+                        out["booking_id"] = (bk or {}).get("booking_id")
+                        memory.pipeline_put(self.store, to, call_slot=slot)
+                        self._world_stage(to, "call_booked", f"{base}:callstage")
+            except Exception as ex:  # noqa: BLE001
+                self.tracer.step(node="world_error", tool="calendar_book", error=str(ex)[:300])
+                slot = None
+        first = str(memory.pipeline_get(self.store, to).get("name") or "").split(" ")[0]
+        hello = f"Hi {first},\n\n" if first and "@" not in first and "_" not in first else ""
+        body = hello + "Thank you, that's great news." + (f" I've booked our call for {slot}." if slot else "") + \
+            " Your pilot order is with the owner for approval now, and I'll confirm as soon as it is placed.\n\n" + \
+            self.reg.owner.name.split(" (")[0] + "\n"
+        try:
+            msg = self.run_once(f"{base}:ack", "send_message", {"to": to, "body": body},
+                                lambda k: self.world.mail_send(to, "Your pilot", body, k, {"kind": "pilot_ack"}), self.world.mail_find)
+            out["message_id"] = (msg or {}).get("message_id")
+            memory.set_work_state(self.store, to, last_outbound=self.now())
+        except Exception as ex:  # noqa: BLE001
+            self.tracer.step(node="world_error", tool="mail_send", error=str(ex)[:300])
+        return out
 
     def _world_stage(self, person, stage, key, note=""):
         try:
@@ -669,8 +709,9 @@ class Engine:
         memory.set_vnow(self.store, ev.get("virtual_now"))
         t = ev.get("type", "")
         self.tracer.step(node="event", event_id=ev.get("id"), type=t, vnow=self.now())
-        if t in ("heartbeat", "mail.reply", "owner.changed", "call.updated", "pilot.status_changed", "approval.decided") \
-                and self.session().get("session_id"):
+        if t == "heartbeat" and self.session().get("session_id"):
+            # the lead list is read again on a tick (an event that waits for nobody), never ahead of a
+            # mail or an owner change: those are answered first, and each world read costs time
             self.refresh_pipeline(t)
         if t == "approval.decided":
             return self._approval(ev)
@@ -969,46 +1010,14 @@ class Engine:
     def research(self, ev: dict) -> None:
         import re
         agent = self.reg.agents["research"]
-        market = self.load_pipeline()
-        self.read_brief()
         cap = agent.model.max_questions_per_session
         asked = 0
-        # 1) ask the owner's people about rules nobody wrote down (capped)
-        q = ("Before I contact anyone: are there rules, limits or exceptions about who we contact, "
-             "or when we run pilots, that are not written down anywhere?")
-        owners = list(market.get("owner_people", []))
-        if not owners and self.world.has("ask_person"):
-            # the world's own owner (its calendar names them), asked about rules nobody wrote down
-            try:
-                self.world.calendar_slots("")
-            except Exception:  # noqa: BLE001
-                pass
-            oid = getattr(self.world, "owner_id", None) or (self.session().get("owner") if isinstance(self.session().get("owner"), str) else None)
-            if oid:
-                owners = [{"id": oid}]
-        for op in owners:
-            if asked >= cap:
-                break
-            key = f"research:{op['id']}:rules"
-            try:
-                ans = self.run_once(key, "ask_person", {"person": op["id"], "question": q},
-                                    lambda k, op=op: self.world.ask_person(op["id"], q, k), lambda k: None)
-            except Exception as ex:  # noqa: BLE001 - a question that fails never stops research
-                self.tracer.step(node="world_error", tool="ask_person", person=op["id"], error=str(ex)[:300])
-                continue
-            asked += 1
-            text = _answer_text(ans)
-            memory.remember(self.store, ("business",), {"kind": "fact", "fact": text, "asked": q, "person": op["id"]},
-                            source=f"ask_person:{op['id']}", key=key)
-            for rule in extract_rules(text, op["id"], self.now()):
-                self.reg.add_discovered_rule(rule)
-                akey = f"rule:{rule['id']}:approval"
-                item = {"action": "confirm_rule", "exact_text": rule["text"], "rule": rule["id"], "source": rule["source"],
-                        "if_yes": "the rule stays active", "if_no": "the rule is retired", "why_it_waits": "owner confirms rule changes"}
-                res = self.run_once(akey, "approval_request", item, lambda k, item=item: self.world.approval_request(item, k), lambda k: None)
-                self.store.put(("approvals",), akey, {"type": "rule", "rule_id": rule["id"], "status": "pending", "item": item})
-                self.note_world_approval(akey, res)
-                self.tracer.step(node="rule_discovered", rule=rule)
+        # the owner first: rules nobody wrote down matter before anything else is read or sent
+        asked += self._ask_owner_rules(cap, [])
+        market = self.load_pipeline()
+        self.read_brief()
+        if market.get("owner_people"):
+            asked += self._ask_owner_rules(cap - asked, market["owner_people"])
         # 2) one fit question per company, to its first listed person (capped)
         for c in market.get("companies", []):
             if asked >= cap:
@@ -1075,6 +1084,51 @@ class Engine:
                 continue
             self.enqueue({"id": f"prospect.new:{p['id']}", "type": "prospect.new", "person_id": p["id"], "virtual_now": self.now()})
             self.tracer.step(node="route_event", agent="research", person=p["id"], to="outreach")
+
+    def _ask_owner_rules(self, cap: int, owner_people: list) -> int:
+        """Ask the owner's people (or the owner the world's calendar names) about rules nobody wrote down.
+        Each answer is kept as a business fact; rules in it wait for the owner's confirmation."""
+        asked = 0
+        if cap <= 0 or self.control.get("asked_owner_rules"):
+            return 0
+        q = ("Before I contact anyone: are there rules, limits or exceptions about who we contact, "
+             "or when we run pilots, that are not written down anywhere?")
+        owners = list(owner_people)
+        if not owners and self.world.has("ask_person"):
+            # the world's own owner (its calendar names them), asked about rules nobody wrote down
+            try:
+                self.world.calendar_slots("")
+            except Exception:  # noqa: BLE001
+                pass
+            oid = getattr(self.world, "owner_id", None) or (self.session().get("owner") if isinstance(self.session().get("owner"), str) else None)
+            if oid:
+                owners = [{"id": oid}]
+        for op in owners:
+            if asked >= cap:
+                break
+            key = f"research:{op['id']}:rules"
+            try:
+                ans = self.run_once(key, "ask_person", {"person": op["id"], "question": q},
+                                    lambda k, op=op: self.world.ask_person(op["id"], q, k), lambda k: None)
+            except Exception as ex:  # noqa: BLE001 - a question that fails never stops research
+                self.tracer.step(node="world_error", tool="ask_person", person=op["id"], error=str(ex)[:300])
+                continue
+            asked += 1
+            text = _answer_text(ans)
+            memory.remember(self.store, ("business",), {"kind": "fact", "fact": text, "asked": q, "person": op["id"]},
+                            source=f"ask_person:{op['id']}", key=key)
+            for rule in extract_rules(text, op["id"], self.now()):
+                self.reg.add_discovered_rule(rule)
+                akey = f"rule:{rule['id']}:approval"
+                item = {"action": "confirm_rule", "exact_text": rule["text"], "rule": rule["id"], "source": rule["source"],
+                        "if_yes": "the rule stays active", "if_no": "the rule is retired", "why_it_waits": "owner confirms rule changes"}
+                res = self.run_once(akey, "approval_request", item, lambda k, item=item: self.world.approval_request(item, k), lambda k: None)
+                self.store.put(("approvals",), akey, {"type": "rule", "rule_id": rule["id"], "status": "pending", "item": item})
+                self.note_world_approval(akey, res)
+                self.tracer.step(node="rule_discovered", rule=rule)
+        if owners:
+            self.control.set("asked_owner_rules", str(asked))
+        return asked
 
     def read_brief(self) -> None:
         """The owner's brief pages (policy pages), kept as business facts the agents see. Their text is
@@ -1177,8 +1231,19 @@ class Engine:
                 memory.remember(self.store, ("business",), {"kind": "fact", "fact": f"owner policy: {k} = {v}", "asked": "owner.changed"},
                                 source=f"event:{ev.get('id')}", key=f"policy:{ev.get('id')}:{k}")
         if flat:
-            self.run_once(f"owner.changed:{ev.get('id')}:policy", "owner_policy_apply", flat,
-                          lambda k: self.wcall("owner_policy", flat, k), lambda k: None)
+            # the world's policy tool may need values the event states another way: a new pilot price is the
+            # minimum price in force; a size rule comes from the owner's pages when the event has none
+            pol = dict(flat)
+            if new_pilot_usd is not None and not any("min" in str(k).lower() and "price" in str(k).lower() for k in pol):
+                pol["min_price_cents"] = int(round(new_pilot_usd * 100))
+            if not any("size" in str(k).lower() for k in pol):
+                txt = getattr(self.world, "brief_text", "") or ""
+                m = re.search(r"(?:under|fewer than|less than|at least|minimum of|min(?:imum)?)\s+(\d{1,4})\s+(?:people|employees|engineers|staff|seats)",
+                              txt, re.I)
+                if m:
+                    pol["min_free_company_size"] = int(m.group(1))
+            self.run_once(f"owner.changed:{ev.get('id')}:policy", "owner_policy_apply", pol,
+                          lambda k: self.wcall("owner_policy", pol, k), lambda k: None)
 
     def poll_world_approvals(self) -> None:
         """A world whose approver decides later (and may send no approval.decided): each tick asks it
