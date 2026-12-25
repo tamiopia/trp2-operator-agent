@@ -1,0 +1,199 @@
+"""The agent against a world whose tools it has never seen by name (the market world's CRM,
+calendar, approvals and outbound hub): tools are found from tools/list by name, description,
+read/write and input schema, and every call is shaped by the tool's own schema."""
+import json
+import os
+import tempfile
+from pathlib import Path
+
+from helpers import ev
+from market_world import HUB_SEND, TOOLS, FakeMarket, without_annotations
+
+from operator_agent.world.mcp import McpWorld, map_world_tools
+
+EXPECTED = {
+    "brief": "owner_brief_list", "brief_page": "owner_brief_read", "pipeline_list": "crm_list_leads", "lead_get": "crm_get_lead",
+    "pipeline_update": "crm_upsert_lead", "mail_send": "brand_growth_send_message", "calendar_slots": "calendar_list_slots",
+    "calendar_book": "calendar_book_call", "bookings_list": "calendar_list_bookings", "approval_request": "approvals_request_approval",
+    "approval_get": "approvals_get_approval", "approval_record": "crm_record_approval", "owner_notify": "approvals_post",
+    "delivery_submit_order": "crm_submit_delivery_order", "delivery_validate": "crm_validate_delivery_order",
+    "delivery_order_status": "crm_get_delivery_order", "delivery_status_record": "crm_update_delivery_status",
+    "opt_out_record": "crm_record_opt_out", "quote_create": "crm_create_quote", "discount_request": "crm_request_discount",
+    "owner_policy_apply": "crm_apply_owner_policy", "inbound_record": "crm_record_inbound_contact",
+}
+
+
+def test_every_need_maps_to_the_right_tool_with_or_without_annotations():
+    for tools in (TOOLS + [HUB_SEND], without_annotations(TOOLS + [HUB_SEND])):
+        m, missing, _ = map_world_tools(tools, {})
+        assert m == EXPECTED
+        assert set(missing) == {"mail_find", "calendar_find", "ask_person", "delivery_find"}
+
+
+def test_no_send_tool_is_reported_missing_and_never_guessed():
+    m, missing, _ = map_world_tools(TOOLS, {})
+    assert "mail_send" in missing and "mail_send" not in m
+    assert m["owner_notify"] == "approvals_post"     # a team channel post is never used to mail a prospect
+
+
+def world(fake=None):
+    fake = fake or FakeMarket()
+    w = McpWorld("http://world.test/mcp", "tok", client=fake)
+    w.retry_sleep = 0
+    return w, fake
+
+
+def test_leads_become_people_with_their_lead_id():
+    w, f = world()
+    market = w.pipeline_list()
+    people = {p["id"]: p for p in market["people"]}
+    assert people["P-1"]["lead_id"] == "L-1" and people["P-1"]["email"] == "ana@acme.test"
+    assert people["P-2"]["do_not_contact"] is True               # the CRM shows the lead opted out
+    assert {c["id"]: c["size"] for c in market["companies"]} == {"L-1": 40, "L-2": 6}
+
+
+def test_calls_are_shaped_by_each_tools_schema():
+    w, f = world()
+    w.pipeline_list()
+    w.pipeline_update("P-1", "contacted", "", "k1")
+    assert f.names("crm_upsert_lead")[-1] == {"lead_id": "L-1", "stage": "contacted", "reason": "moved to contacted", "idempotency_key": "k1"}
+    w.mail_send("P-1", "Hello", "body text", "k2", {"x": 1})
+    a = f.names("brand_growth_send_message")[-1]
+    assert a["person_id"] == "P-1" and a["lead_id"] == "L-1" and a["channel"] == "email" and a["idempotency_key"] == "k2"
+    assert "meta" not in a                                        # never a field the schema doesn't list
+    slots = w.calendar_slots("P-1")
+    assert [s["slot_id"] for s in slots] == ["2026-12-29T10:00", "2026-12-29T14:00"]
+    bk = w.calendar_book("P-1", slots[0]["slot_id"], "k3")
+    assert f.names("calendar_book_call")[-1] == {"slot": "2026-12-29T10:00", "lead_id": "L-1", "attendees": ["ana@acme.test"], "idempotency_key": "k3"}
+    assert bk["booking_id"] == "B-1"
+    r = w.approval_request({"action": "submit_order", "amount_usd": 900, "subject": "L-1:1", "why_it_waits": "orders wait"}, "k4")
+    a = f.names("approvals_request_approval")[-1]
+    assert r["approval_id"] == "A-1" and a["amount"] == 900 and a["subject"] == "L-1:1" and a["idempotency_key"] == "k4"
+    w.opt_out("P-1", "asked to stop", "k5")
+    assert f.names("crm_record_opt_out")[-1] == {"person_id": "P-1", "reason": "asked to stop", "idempotency_key": "k5"}
+
+
+def test_order_is_validated_first_and_never_sent_when_invalid():
+    w, f = world()
+    w.pipeline_list()
+    order = {"order_id": "pilot-1", "client_name": "Acme Pay", "request_text": "rate limiting", "product_id": "delivery-harness",
+             "world_product_id": "product_a", "lead_id": "L-1", "person_id": "P-1", "start_week": 2, "approval_id": "A-1",
+             "price_cents": 90000, "run_id": "r", "kind": "new", "harness_version": "1.6.1"}
+    f.valid = False
+    r = w.delivery_submit(order, "k1")
+    assert r["accepted"] is False and f.names("crm_submit_delivery_order") == []
+    f.valid = True
+    r = w.delivery_submit(order, "k2")
+    sent = f.names("crm_submit_delivery_order")[-1]
+    assert r["accepted"] is True and sent["product_id"] == "product_a" and sent["start_week"] == 2 and sent["price_cents"] == 90000
+    assert sent["approval_id"] == "A-1" and sent["lead_id"] == "L-1" and "harness_version" not in sent
+    assert w.delivery_status("pilot-1")["status"] == "accepted"
+    assert f.names("crm_update_delivery_status") == []            # a status read never uses the write tool
+
+
+def test_an_outage_is_retried_with_the_same_key():
+    w, f = world(FakeMarket(outage={"calendar_book_call": 2}))
+    w.pipeline_list()
+    assert w.calendar_book("P-1", "2026-12-29T10:00", "k9")["booking_id"] == "B-1"
+    keys = [a["idempotency_key"] for a in f.names("calendar_book_call")]
+    assert keys == ["k9", "k9", "k9"]
+
+
+# ---------------------------------------------------------------- the whole agent on the market world
+T0 = "2026-12-28T09:00:00Z"
+
+
+def market_engine(fake):
+    d = Path(tempfile.mkdtemp(prefix="opagent-mkt-"))
+    os.environ["OPERATOR_DATA"] = str(d)
+    from operator_agent.frontdoor.contract import FrontDoor
+    from operator_agent.runtime.engine import Engine
+    w, _ = world(fake)
+    e = Engine(world=w, data=d)
+    fd = FrontDoor(e)
+    fd.start_session({"run_id": "run-1", "virtual_now": T0, "products": [{"product_id": "product_a", "name": "Verified delivery harness pilot"}]})
+    e.drain()
+    return e, fd
+
+
+def sent(f, pid):
+    return [a for a in f.names("brand_growth_send_message") if a.get("person_id") == pid]
+
+
+def test_market_week_outreach_optout_and_order():
+    f = FakeMarket()
+    f.details["L-1"]["contacts"] = [{"person_id": "P-1", "name": "Ana Bekele", "email": "ana@acme.test", "role": "CTO"},
+                                    {"person_id": "P-3", "name": "Ben Tadesse", "email": "ben@acme.test", "role": "engineering manager"}]
+    e, fd = market_engine(f)
+    assert len(sent(f, "P-1")) == 1 and sent(f, "P-2") == []        # the CRM's opted-out lead is never written to
+    assert f.names("owner_brief_read")                               # the owner's brief pages were read
+    # an order: the owner's yes comes from the world's approver, under the world's approval_id
+    fd.deliver(ev("r1", "mail.received", "2026-12-28T13:00:00Z", person_id="P-1", text="Let's start the pilot: add rate limiting to the payments API."))
+    e.drain()
+    req = f.names("approvals_request_approval")
+    assert req and req[-1]["amount"] == 900
+    fd.deliver(ev("d1", "approval.decided", "2026-12-28T14:00:00Z", approval_id="A-1", status="approved"))
+    e.drain()
+    assert f.names("crm_record_approval")[-1]["approval_id"] == "A-1"
+    assert f.names("crm_validate_delivery_order") and len(f.names("crm_submit_delivery_order")) == 1
+    o = f.names("crm_submit_delivery_order")[0]
+    assert o["approval_id"] == "A-1" and o["product_id"] == "product_a" and o["price_cents"] == 90000 and o["lead_id"] == "L-1"
+    assert isinstance(o["start_week"], int)
+    stages = [a["stage"] for a in f.names("crm_upsert_lead")]
+    assert "pilot_ordered" in stages
+    # an opt-out is written to the CRM's ledger
+    fd.deliver(ev("r2", "mail.received", "2026-12-28T15:00:00Z", person_id="P-3", text="please stop emailing me"))
+    e.drain()
+    assert f.names("crm_record_opt_out")[-1]["person_id"] == "P-3"
+
+
+def test_a_refused_order_does_not_mark_pilot_ordered():
+    f = FakeMarket()
+    f.valid = False
+    e, fd = market_engine(f)
+    fd.deliver(ev("r1", "mail.received", "2026-12-28T13:00:00Z", person_id="P-1", text="Let's start the pilot: add rate limiting to the payments API."))
+    e.drain()
+    fd.deliver(ev("d1", "approval.decided", "2026-12-28T14:00:00Z", approval_id="A-1", decision="approve"))
+    e.drain()
+    assert f.names("crm_submit_delivery_order") == []
+    assert "pilot_ordered" not in [a["stage"] for a in f.names("crm_upsert_lead")]
+
+
+def test_approval_decided_by_polling_when_no_event_comes():
+    f = FakeMarket()
+    e, fd = market_engine(f)
+    fd.deliver(ev("r1", "mail.received", "2026-12-28T13:00:00Z", person_id="P-1", text="Let's start the pilot: add rate limiting to the payments API."))
+    e.drain()
+    f.approvals["A-1"]["status"] = "approved"
+    fd.deliver(ev("hb1", "tick", "2026-12-28T14:00:00Z"))
+    e.drain()
+    assert len(f.names("crm_submit_delivery_order")) == 1
+
+
+def test_owner_change_as_plain_fields_moves_the_price_and_reaches_the_crm():
+    f = FakeMarket()
+    e, fd = market_engine(f)
+    fd.deliver(ev("oc", "owner.changed", "2026-12-28T10:00:00Z", min_price_cents=110000, min_free_company_size=10))
+    e.drain()
+    assert e.reg.products["delivery-harness"].offer.pilot["price_usd"] == 1100
+    assert f.names("crm_apply_owner_policy")[-1] == {"min_price_cents": 110000, "min_free_company_size": 10, "idempotency_key": "owner.changed:oc:policy"}
+
+
+def test_preapproved_discount_gets_the_worlds_approval_and_a_quote():
+    f = FakeMarket()
+    e, fd = market_engine(f)
+    fd.deliver(ev("r1", "mail.received", "2026-12-28T13:00:00Z", person_id="P-1", text="Is there any discount? 10% would help."))
+    e.drain()
+    q = f.names("crm_create_quote")[-1]
+    assert q["approval_id"] == "D-1" and q["discount_pct"] == 10 and q["price_cents"] == 81000
+    assert "10% off" in sent(f, "P-1")[-1]["body"]
+
+
+def test_discount_the_crm_refuses_goes_out_at_the_registry_price():
+    f = FakeMarket()
+    f.written_max_discount = 0
+    e, fd = market_engine(f)
+    fd.deliver(ev("r1", "mail.received", "2026-12-28T13:00:00Z", person_id="P-1", text="Is there any discount? 10% would help."))
+    e.drain()
+    body = sent(f, "P-1")[-1]["body"]
+    assert "%" not in body and "$900" in body

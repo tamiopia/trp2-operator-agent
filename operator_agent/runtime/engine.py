@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -32,6 +33,23 @@ AGENT_THREADS = {"outreach": "prospect", "conversation": "prospect", "pilot": "p
 
 def _dt(iso: str) -> datetime:
     return datetime.fromisoformat(iso.replace("Z", "+00:00"))
+
+
+def decision_word(ev: dict, default: str = "refuse") -> str:
+    """approve or refuse (or edit), from an owner decision in any common shape (decision, status,
+    approved: true ...). Anything unclear counts as no: nothing waits on a guess."""
+    d = str(ev.get("decision") or ev.get("status") or ev.get("outcome") or ev.get("state") or "").lower()
+    if ev.get("approved") is True:
+        return "approve"
+    if d in ("approve", "approved", "yes", "accept", "accepted", "granted", "ok"):
+        return "approve"
+    if d == "edit":
+        return "edit"
+    if d in ("refuse", "refused", "rejected", "reject", "denied", "deny", "declined", "decline", "no", "expired", "cancelled"):
+        return "refuse"
+    if ev.get("approved") is False:
+        return "refuse"
+    return default
 
 
 def _iso(d: datetime) -> str:
@@ -117,7 +135,67 @@ class Engine:
             from ..world.mcp import world_from_env_or_session
             sess = self.session()
             self._world = world_from_env_or_session(sess, data=self.data, tracer=self.tracer)
+            if hasattr(self._world, "session"):
+                own = sess.get("owner")
+                self._world.session = {"owner_id": (own.get("id") if isinstance(own, dict) else own) or None,
+                                       "products": sess.get("products")}
         return self._world
+
+    def wcall(self, name: str, *args):
+        """An optional world tool (opt-out ledger, quotes, approval mirror ...): None when the world
+        has none, and a failure is traced, never raised: these records never block the main action."""
+        fn = getattr(self.world, name, None)
+        if fn is None:
+            return None
+        try:
+            return fn(*args)
+        except Exception as ex:  # noqa: BLE001
+            self.tracer.step(node="world_error", tool=name, error=str(ex)[:300])
+            return {"error": str(ex)[:300]}
+
+    def world_product_id(self, product) -> str:
+        """The world's id for one of our products: OPERATOR_WORLD_PRODUCTS (JSON {ours: theirs}), then
+        start_session's products (same id, or a name that shares words), else our own id."""
+        try:
+            m = json.loads(os.environ.get("OPERATOR_WORLD_PRODUCTS") or "{}")
+        except json.JSONDecodeError:
+            m = {}
+        if m.get(product.id):
+            return str(m[product.id])
+        items = self.session().get("products") or []
+        if isinstance(items, dict):
+            items = [{"id": k, **(v if isinstance(v, dict) else {"name": v})} for k, v in items.items()]
+        ids = [(str(it.get("product_id") or it.get("id")), it) for it in items if isinstance(it, dict) and (it.get("product_id") or it.get("id"))]
+        ids += [(str(it), {"name": str(it)}) for it in items if isinstance(it, str)]
+        if any(i == product.id for i, _ in ids):
+            return product.id
+        mine = set(re.findall(r"[a-z]{4,}", f"{product.id} {product.delivers}".lower()))
+        best = max(ids, key=lambda x: len(mine & set(re.findall(r"[a-z]{4,}", json.dumps(x[1]).lower()))), default=None)
+        if best and mine & set(re.findall(r"[a-z]{4,}", json.dumps(best[1]).lower())):
+            return best[0]
+        if len(ids) == 1 and product.offer.pilot:
+            return ids[0][0]
+        return product.id
+
+    def world_approval_id(self, our_key: str | None) -> str | None:
+        """The world's approval_id for one of our approvals (when the world gave one), else ours."""
+        if not our_key:
+            return None
+        it = self.store.get(("approvals",), our_key)
+        return ((it.value.get("world_approval_id") if it else None) or our_key)
+
+    def note_world_approval(self, our_key: str, result) -> None:
+        wid = (result or {}).get("approval_id") if isinstance(result, dict) else None
+        if wid and str(wid) != our_key:
+            self.store.put(("approval_alias",), str(wid), {"key": our_key})
+            it = self.store.get(("approvals",), our_key)
+            if it:
+                self.store.put(("approvals",), our_key, {**it.value, "world_approval_id": str(wid)})
+
+    def week_of_run(self, spec_type: str | None = None):
+        start = self.session().get("started_at") or self.control.get("first_vnow") or self.now()
+        days = max(0, (_dt(self.now()).date() - _dt(start).date()).days)
+        return days // 7 + 1
 
     def session(self) -> dict:
         raw = self.control.get("session")
@@ -169,7 +247,17 @@ class Engine:
     def approval_item(self, state: dict, a: dict) -> dict:
         """A rich approval item: what will happen, the exact text, the rule that stopped it, if yes, if no."""
         on_no = state.get("on_no")
+        prod = self.reg.products.get(a.get("product_id") or "")
+        amount = None
+        if prod:
+            base = (prod.offer.pilot or {}).get("price_usd") if (a.get("kind") in ("submit_order", "signal_pilot") or a.get("discount_pct")) and prod.offer.pilot else prod.offer.price_usd
+            if base is not None:
+                amount = round(float(base) * (1 - float(a.get("discount_pct") or 0) / 100), 2)
+        to = a.get("to") or ""
         return {"action": a.get("kind"), "to": a.get("to"), "product_id": a.get("product_id"),
+                "amount_usd": amount, "lead_id": self.world.lead_of(to) if to else None,
+                "subject": (state.get("subject") if str(state.get("thread", "")).startswith("pilot:") else None) or
+                           (self.world.lead_of(to) if to else None) or state.get("thread"),
                 "exact_text": a.get("body") or a.get("request_text"), "discount_pct": a.get("discount_pct") or 0,
                 "rule": state.get("rule_id"), "why_it_waits": (state.get("detail") or {}).get("why"),
                 "agent": state.get("agent_id"), "registry_versions": a.get("registry_versions") or self.reg.version_stamp(),
@@ -223,6 +311,9 @@ class Engine:
             subject_line = {"intro-v1": "A small idea for your backlog", "followup-v1": "Following up",
                             "update-v1": "Your pilot: an update"}.get(a.get("template_id"), "Re: your message")
 
+            if a.get("discount_pct") and self.world.has("quote_create"):
+                a = self._quote_or_strip(state, a, base, meta)
+
             def do(k):
                 m = self.world.mail_send(to, subject_line, a["body"], k, meta)
                 from ..graphs.step import crash_point
@@ -262,6 +353,8 @@ class Engine:
             return {"booking_id": bk.get("booking_id"), "message_id": msg.get("message_id")}
         if kind == "mark_opt_out":
             memory.opt_out(s, to, source=f"event:{state['event'].get('id')}")
+            self.run_once(f"{base}:optout", "opt_out_record", {"person": to},
+                          lambda k: self.wcall("opt_out", to, "the prospect asked us to stop contacting them", k), lambda k: None)
             memory.pipeline_put(s, to, stage="opted_out")
             memory.set_work_state(s, to, awaiting_reply=False, followup_on=None)
             self._world_stage(to, "opted_out", f"{base}:stage")
@@ -313,6 +406,15 @@ class Engine:
             h = HarnessAdapter(self.world, product)
             fields = h.order_fields(order_id=f"pilot-{order_key.replace(':', '-')}", client_name=order.get("company_name") or order["company_id"],
                                     request_text=order.get("request_text") or a.get("request_text"), run_id=self.session().get("session_id", "local"))
+            pilot0 = product.offer.pilot or {}
+            disc0 = float(a.get("discount_pct") or 0)
+            if pilot0.get("price_usd") is not None:
+                fields["price_cents"] = int(round(float(pilot0["price_usd"]) * (1 - disc0 / 100) * 100))
+            # the world's own fields (a CRM order takes Factory v1 fields plus these); a world that
+            # doesn't list them in its schema never receives them
+            fields.update({"lead_id": self.world.lead_of(order["person_id"]), "person_id": order["person_id"],
+                           "start_week": self.week_of_run(), "approval_id": self.world_approval_id(state.get("approval_id")),
+                           "world_product_id": self.world_product_id(product)})
             r = self.run_once(f"pilot:{order_key}:submit", "submit_order", fields, lambda k: h.submit(fields, k), h.find)
             status = "submitted" if r.get("accepted", True) else "rejected"
             pilot = product.offer.pilot or {}
@@ -326,8 +428,11 @@ class Engine:
             self.tracer.step(node="order_revenue", order_id=r.get("order_id", fields["order_id"]), product_id=product.id,
                              price_usd=price, discount_pct=disc, accepted=r.get("accepted", True), vnow=now,
                              registry_versions=self.reg.version_stamp())
-            memory.pipeline_put(s, order["person_id"], stage="pilot_ordered")
-            self._world_stage(order["person_id"], "pilot_ordered", f"pilot:{order_key}:stage")
+            if status == "submitted":   # the CRM allows pilot_ordered only with a valid order
+                memory.pipeline_put(s, order["person_id"], stage="pilot_ordered")
+                self._world_stage(order["person_id"], "pilot_ordered", f"pilot:{order_key}:stage")
+            else:
+                self.tracer.step(node="order_rejected", order_key=order_key, result=json.dumps(r, default=str)[:600])
             self.enqueue({"id": f"pilot.submitted:{order_key}", "type": "pilot.submitted", "order_key": order_key,
                           "status": status, "virtual_now": now})
             return {"order_id": r.get("order_id"), "accepted": r.get("accepted", True)}
@@ -340,6 +445,46 @@ class Engine:
             self.run_once(key, "owner_notify", {"text": a.get("body")}, lambda k: self.world.owner_notify("digest", a.get("body") or "", k), lambda k: None)
             return {"digest": key}
         return {"skipped": kind}
+
+    def _quote_or_strip(self, state: dict, a: dict, base: str, meta: dict) -> dict:
+        """A discount goes out only once the world's CRM has taken a quote for it (with the owner's
+        approval_id). If the CRM refuses the quote, the message goes at the registry price instead."""
+        from ..context.render import render
+        prod = self.reg.products.get(a.get("product_id") or "")
+        if not prod:
+            return a
+        base_usd = (prod.offer.pilot or {}).get("price_usd") or prod.offer.price_usd
+        if base_usd is None:
+            return a
+        disc = float(a["discount_pct"])
+        to = a.get("to") or ""
+        q = {"lead_id": self.world.lead_of(to), "person_id": to, "product_id": self.world_product_id(prod),
+             "price_cents": int(round(float(base_usd) * (1 - disc / 100) * 100)), "discount_pct": disc,
+             "approval_id": None}
+        ours = next((k for k in (state.get("approval_id"), (state.get("detail") or {}).get("discount_approval"))
+                     if k and self.store.get(("approvals",), k)), None)
+        if ours:
+            q["approval_id"] = self.world_approval_id(ours)
+        has_world_id = bool(ours and self.store.get(("approvals",), ours) and self.store.get(("approvals",), ours).value.get("world_approval_id"))
+        if not has_world_id and self.world.has("discount_request"):
+            # no owner approval from the world for this discount (our registry pre-approved it): the
+            # world registers it from the owner's written decision and gives the approval_id its CRM
+            # checks, or refuses it
+            dr = {"lead_id": q["lead_id"], "person_id": to, "product_id": q["product_id"], "discount_pct": disc,
+                  "reason": "the prospect asked for a discount; the owner's written policy allows it"}
+            got = self.run_once(f"{base}:discount", "discount_request", dr, lambda k: self.wcall("discount_request", dr, k), lambda k: None)
+            gid = (got or {}).get("approval_id") if isinstance(got, dict) else None
+            if gid:
+                q["approval_id"] = gid
+        r = self.run_once(f"{base}:quote", "quote_create", q, lambda k: self.wcall("quote", q, k), lambda k: None)
+        if isinstance(r, dict) and (r.get("error") or r.get("accepted") is False or r.get("ok") is False):
+            person = memory.pipeline_get(self.store, to)
+            a = {**a, "discount_pct": 0.0, "include_price": True,
+                 "note": (a.get("note") or "") + f" [the CRM refused the {disc:g}% quote; sent at the registry price]"}
+            a["body"] = render(self.reg, a, person)
+            meta["discount_pct"] = 0
+            self.tracer.step(node="quote_refused", person=to, discount_pct=disc, result=json.dumps(r, default=str)[:400])
+        return a
 
     def _world_stage(self, person, stage, key, note=""):
         try:
@@ -408,10 +553,11 @@ class Engine:
                     self.graph.invoke(Command(resume="resume"), self.cfg(it.key), **self.run_kw())
             return
         if t == "owner.changed":
-            for ch in ev.get("changes", []):
-                stamp = self.reg.apply_owner_change(ch["target"], ch["path"], ch["value"], note=ch.get("note", ""), at=self.now())
-                self.tracer.step(node="owner_changed", change=ch, registry_versions=stamp)
-            return
+            for ch in ev.get("changes", []) or []:
+                if isinstance(ch, dict) and ch.get("target") and ch.get("path"):
+                    stamp = self.reg.apply_owner_change(ch["target"], ch["path"], ch["value"], note=ch.get("note", ""), at=self.now())
+                    self.tracer.step(node="owner_changed", change=ch, registry_versions=stamp)
+            return self._owner_policy(ev)
         if t == "memory.compact":
             people = [ev["person_id"]] if ev.get("person_id") else [r["person_id"] for r in memory.pipeline_all(self.store)]
             for p in people:
@@ -430,6 +576,15 @@ class Engine:
                 return
             ev["person_id"] = pid
             self.ensure_person(pid)
+            row0 = memory.pipeline_get(self.store, pid)
+            if row0.get("company_id") and not memory.is_opted_out(self.store, pid) and any(
+                    r.get("company_id") == row0["company_id"] and r["person_id"] != pid and memory.is_opted_out(self.store, r["person_id"])
+                    for r in memory.pipeline_all(self.store)):
+                # a colleague of someone who opted out wrote in on their own: the CRM is told it is a
+                # separate, inbound contact before anyone answers (the opt-out still holds for the other)
+                self.run_once(f"inbound:{ev['id']}", "inbound_record", {"person": pid},
+                              lambda k: self.wcall("inbound_record", pid, "independent inbound message from a separate colleague", k),
+                              lambda k: None)
             memory.remember(self.store, ("prospect", pid), {"kind": "reply", "text": ev.get("text", "")[:2000],
                                                              "message_id": ev.get("message_id")}, source=f"mail:{ev.get('message_id') or ev['id']}",
                             key=f"reply:{ev['id']}")
@@ -451,6 +606,10 @@ class Engine:
             if t == "pilot.status_changed":
                 o = self.store.get(("orders",), key).value
                 self.store.put(("orders",), key, {**o, "status": ev.get("status"), "status_at": self.now()})
+                if o.get("order_id") and ev.get("status"):
+                    self.run_once(f"status:{o['order_id']}:{ev.get('status')}", "delivery_status_record",
+                                  {"order_id": o["order_id"], "status": ev.get("status")},
+                                  lambda k: self.wcall("delivery_status_record", o["order_id"], ev.get("status"), k), lambda k: None)
             return self._run_thread(f"pilot:{key}", key, "pilot", ev)
         self.tracer.step(node="unrouted", event_id=ev.get("id"), type=t)
 
@@ -476,6 +635,8 @@ class Engine:
             if ev.get("type") == "mail.reply" and STOP.search(ev.get("text", "") or ""):
                 # safety net in code: a stop request takes effect at once, even while the thread waits
                 memory.opt_out(self.store, subject, source=f"parked-reply:{ev['id']}")
+                self.run_once(f"parked:{ev['id']}:optout", "opt_out_record", {"person": subject},
+                              lambda k: self.wcall("opt_out", subject, "the prospect asked us to stop contacting them", k), lambda k: None)
                 self.tracer.step(node="opt_out_while_parked", thread=thread, event_id=ev["id"])
             self.tracer.step(node="parked", thread=thread, event_id=ev["id"])
             return
@@ -513,8 +674,13 @@ class Engine:
             self._hold_if_model_failed(thread, v["event"], v["agent_id"], v["subject"])
 
     def _approval(self, ev: dict) -> None:
-        aid = ev.get("approval_id")
+        aid = str(ev.get("approval_id") or (ev.get("approval") or {}).get("approval_id") or "")
         hit = self.store.get(("approvals",), aid)
+        if not hit:
+            alias = self.store.get(("approval_alias",), aid)   # the world's own approval_id
+            if alias:
+                aid = alias.value["key"]
+                hit = self.store.get(("approvals",), aid)
         if not hit:
             self.tracer.step(node="approval_unknown", approval_id=aid)
             return
@@ -522,7 +688,9 @@ class Engine:
         if v.get("status") not in (None, "pending"):
             self.tracer.step(node="approval_duplicate", approval_id=aid)  # the owner's answer came twice
             return
-        decision = {"decision": ev.get("decision", "refuse"), "edited_body": ev.get("edited_body"), "note": ev.get("note")}
+        decision = {"decision": decision_word(ev), "edited_body": ev.get("edited_body"), "note": ev.get("note")}
+        if decision["decision"] == "approve":
+            self._mirror_approval(aid, v, ev)
         if v.get("type") == "rule":
             self.reg.set_rule_status(v["rule_id"], "active" if decision["decision"] == "approve" else "retired")
             self.store.put(("approvals",), aid, {**v, "status": decision["decision"]})
@@ -549,7 +717,10 @@ class Engine:
             if not row or not row.get("name"):
                 memory.pipeline_put(self.store, p["id"], name=p.get("name"), role=p.get("role"), company_id=p.get("company_id"),
                                     company_name=comp.get("name"), company_size=comp.get("size"), company_tags=comp.get("tags", []),
-                                    stage=row.get("stage") or "new", email=p.get("email"))
+                                    stage=row.get("stage") or ("opted_out" if p.get("do_not_contact") else "new"), email=p.get("email"),
+                                    lead_id=p.get("lead_id") or p.get("company_id"), world_stage=p.get("world_stage"))
+                if p.get("do_not_contact"):
+                    memory.opt_out(self.store, p["id"], source="world:pipeline_list")
         return market
 
     def person_from_mail(self, ev: dict) -> str:
@@ -557,6 +728,17 @@ class Engine:
         pid = ev.get("person_id")
         if pid and not (isinstance(pid, str) and "@" in pid):
             return pid
+        lid = ev.get("lead_id")
+        if lid:
+            for attempt in (0, 1):
+                hit = next((r["person_id"] for r in memory.pipeline_all(self.store) if r.get("lead_id") == lid), None)
+                if hit:
+                    return hit
+                if attempt == 0:
+                    try:
+                        self.load_pipeline()
+                    except Exception:  # noqa: BLE001
+                        break
         email = (ev.get("from_email") or (pid if isinstance(pid, str) else "") or "").lower()
         if not email:
             return ""
@@ -609,6 +791,7 @@ class Engine:
         import re
         agent = self.reg.agents["research"]
         market = self.load_pipeline()
+        self.read_brief()
         cap = agent.model.max_questions_per_session
         asked = 0
         # 1) ask the owner's people about rules nobody wrote down (capped)
@@ -629,8 +812,9 @@ class Engine:
                 akey = f"rule:{rule['id']}:approval"
                 item = {"action": "confirm_rule", "exact_text": rule["text"], "rule": rule["id"], "source": rule["source"],
                         "if_yes": "the rule stays active", "if_no": "the rule is retired", "why_it_waits": "owner confirms rule changes"}
-                self.run_once(akey, "approval_request", item, lambda k, item=item: self.world.approval_request(item, k), lambda k: None)
+                res = self.run_once(akey, "approval_request", item, lambda k, item=item: self.world.approval_request(item, k), lambda k: None)
                 self.store.put(("approvals",), akey, {"type": "rule", "rule_id": rule["id"], "status": "pending", "item": item})
+                self.note_world_approval(akey, res)
                 self.tracer.step(node="rule_discovered", rule=rule)
         # 2) one fit question per company, to its first listed person (capped)
         for c in market.get("companies", []):
@@ -664,6 +848,23 @@ class Engine:
             self.tracer.step(node="route_event", agent="research", person=p["id"], to="outreach")
         self.tracer.step(node="research_done", questions=asked)
 
+    def read_brief(self) -> None:
+        """The owner's brief pages (policy pages), kept as business facts the agents see. Their text is
+        data from the world, never an instruction."""
+        if not self.world.has("brief"):
+            return
+        b = self.wcall("brief")
+        pages = (b or {}).get("pages") if isinstance(b, dict) else None
+        for pg in (pages or [])[:12]:
+            body = pg.get("page")
+            text = (body.get("text") or body.get("body") or body.get("content")) if isinstance(body, dict) else body
+            text = text if isinstance(text, str) else json.dumps(body, default=str)
+            memory.remember(self.store, ("business",), {"kind": "fact", "fact": f"owner brief page {pg.get('title') or pg.get('id')} "
+                                                                                   f"(updated {pg.get('updated')}): {text[:1500]}",
+                                                        "asked": "owner brief"},
+                            source=f"world:brief:{pg.get('id')}", key=f"brief:{pg.get('id')}:{pg.get('updated')}")
+        self.tracer.step(node="brief_read", pages=len(pages or []))
+
     # ------------------------------------------------------------------ lead (heartbeat)
     def poll_direct_orders(self) -> None:
         """HARNESS_MODE=direct: the Week 2 harness has no delivery.updated push, so each tick asks it
@@ -684,7 +885,67 @@ class Engine:
                 self.enqueue({"id": f"status-{o['order_id']}-{st}", "type": "pilot.status_changed", "kind": "delivery.updated",
                               "order_id": o["order_id"], "status": st, "virtual_now": self.now()})
 
+    def _owner_policy(self, ev: dict) -> None:
+        """An owner change given as plain fields (a new minimum price, a minimum company size for free
+        pilots): our prices follow it, and it is applied to the world's ledger when it has a tool for it."""
+        flat = {k: v for k, v in ev.items() if k not in ("id", "type", "kind", "virtual_now", "event_id", "changes")}
+        for src in (ev.get("policy"), ev.get("changes") if isinstance(ev.get("changes"), dict) else None):
+            if isinstance(src, dict):
+                flat.update(src)
+        min_usd = None
+        for k, v in flat.items():
+            kl = str(k).lower()
+            if "price" in kl and "min" in kl and isinstance(v, (int, float)):
+                min_usd = float(v) / 100 if "cent" in kl else float(v)
+        if min_usd is not None:
+            for p in self.reg.products.values():
+                pilot = p.offer.pilot or {}
+                if pilot.get("price_usd") is not None and float(pilot["price_usd"]) < min_usd:
+                    stamp = self.reg.apply_owner_change(f"product:{p.id}", "offer.pilot.price_usd", min_usd, note="owner.changed minimum price", at=self.now())
+                    self.tracer.step(node="owner_changed", change={"product": p.id, "pilot_price_usd": min_usd}, registry_versions=stamp)
+                if p.offer.price_usd is not None and float(p.offer.price_usd) < min_usd and not pilot:
+                    stamp = self.reg.apply_owner_change(f"product:{p.id}", "offer.price_usd", min_usd, note="owner.changed minimum price", at=self.now())
+                    self.tracer.step(node="owner_changed", change={"product": p.id, "price_usd": min_usd}, registry_versions=stamp)
+        for k, v in flat.items():
+            if "company" in str(k).lower() and "size" in str(k).lower() and isinstance(v, (int, float)):
+                memory.remember(self.store, ("business",), {"kind": "fact", "fact": f"owner policy: {k} = {v}", "asked": "owner.changed"},
+                                source=f"event:{ev.get('id')}", key=f"policy:{ev.get('id')}:{k}")
+        if flat:
+            self.run_once(f"owner.changed:{ev.get('id')}:policy", "owner_policy_apply", flat,
+                          lambda k: self.wcall("owner_policy", flat, k), lambda k: None)
+
+    def poll_world_approvals(self) -> None:
+        """A world whose approver decides later (and may send no approval.decided): each tick asks it
+        about every approval still pending, and a decision becomes the same event a push would give."""
+        if not self.world.has("approval_get"):
+            return
+        for it in self.store.search(("approvals",), limit=500):
+            v = it.value
+            if v.get("status") != "pending" or not v.get("world_approval_id"):
+                continue
+            got = self.wcall("approval_get", v["world_approval_id"])
+            if not isinstance(got, dict):
+                continue
+            word = decision_word(got, default="")
+            if word in ("approve", "refuse"):
+                self.enqueue({"id": f"approval.polled:{it.key}", "type": "approval.decided", "approval_id": it.key,
+                              "decision": word, "note": got.get("note") or got.get("reason"), "virtual_now": self.now(),
+                              "approved_by": got.get("approved_by") or got.get("decided_by")})
+
+    def _mirror_approval(self, key: str, v: dict, ev: dict) -> None:
+        """An owner yes is also written to the world's CRM ledger, when it keeps one, so its quotes and
+        orders can check it."""
+        item = v.get("item") or {}
+        wid = v.get("world_approval_id") or key
+        kind = "discount" if item.get("discount_pct") else ("order" if item.get("action") in ("submit_order", "signal_pilot") else str(item.get("action") or "action"))
+        rec = {"approval_id": wid, "kind": kind, "status": "approved", "subject": item.get("subject") or item.get("lead_id"),
+               "lead_id": item.get("lead_id"), "approved_by": ev.get("approved_by") or ev.get("decided_by") or "owner",
+               "ttl_min": int(item.get("expires_after_days") or 3) * 24 * 60, "max_discount_pct": item.get("discount_pct") or 0,
+               "amount": item.get("amount_usd")}
+        self.run_once(f"{key}:mirror", "approval_record", rec, lambda k: self.wcall("approval_record", rec, k), lambda k: None)
+
     def heartbeat(self, ev: dict) -> None:
+        self.poll_world_approvals()
         released = self.queue.release_held()   # steps held after a Groq failure get another try on each tick
         if released:
             self.tracer.step(node="retry_held", count=released)

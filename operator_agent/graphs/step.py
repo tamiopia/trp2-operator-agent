@@ -160,7 +160,8 @@ def _code_paths(e, state, a: dict) -> dict:
         b["decided_by"] = "code"
         b["model_body"] = body
         return b
-    if t == "mail.reply" and kind not in ("mark_opt_out",):
+    keep_handoff = kind == "handoff_to_owner" and _reason_code(a.get("reason_code") or "") in ("asked_for_person", "suspicious_instruction")
+    if t == "mail.reply" and kind not in ("mark_opt_out",) and not keep_handoff:
         asked = asked_discount_pct(text)
         if asked and not a.get("discount_pct"):
             # a prospect's discount request is always answered through the policy: it grants a percent
@@ -200,6 +201,12 @@ def _finish_action(e, state, action: dict) -> dict:
         if pid not in e.reg.products:
             pid = next((p.id for p in e.reg.products.values() if p.offer.pilot), next(iter(e.reg.products), ""))
         a["product_id"] = pid
+    if a.get("kind") == "signal_pilot" and a.get("product_id") in e.reg.products and not e.reg.products[a["product_id"]].offer.pilot:
+        # a pilot is only ever for a product that offers one: the product with a pilot takes it
+        alt = next((p.id for p in e.reg.products.values() if p.offer.pilot), None)
+        if alt:
+            _tr(e, state, "pilot_product_fixed", model_product=a["product_id"], product_id=alt)
+            a["product_id"] = alt
     if a.get("kind") in ("send_message", "book_call") or (a.get("kind") == "handoff_to_owner" and a.get("body")):
         if a.get("template_id") not in e.reg.owner.approved_templates:
             # the template follows from the trigger; a model's made-up template id would only cause a needless wait
@@ -448,9 +455,10 @@ def n_request_approval(state: StepState, runtime: Runtime[Deps]):
     a = state["proposed"]
     key = f"{state['thread']}:{state.get('action_seq', 0)}:approval"
     item = e.approval_item(state, a)
-    e.run_once(key, "approval_request", item, do=lambda k: e.world.approval_request(item, k), find=lambda k: None)
+    res = e.run_once(key, "approval_request", item, do=lambda k: e.world.approval_request(item, k), find=lambda k: None)
     runtime.store.put(("approvals",), key, {"thread": state["thread"], "item": item, "status": "pending",
                                             "type": "action", "at": memory.vnow(runtime.store)})
+    e.note_world_approval(key, res)   # the world's own approval_id, for its approval.decided and its CRM checks
     _tr(e, state, "request_approval", approval_id=key, rule=state.get("rule_id"))
     return {"approval_id": key}
 
