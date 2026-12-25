@@ -54,7 +54,7 @@ class Gate:
         if fd is not None:
             return fd.call(tool, args)
         if tool == "status":     # still loading: say so at once, never wait for the engine
-            return {"state": "restarting", "in_flight": [], "memory_version": 0}
+            return {"state": "restarting"}
         return fast_describe()   # only describe and status get here (see defer)
 
     def open(self, fd: "FrontDoor") -> list[tuple[str, str, dict]]:
@@ -77,7 +77,9 @@ def worker_loop(fd: "FrontDoor", stop: threading.Event) -> None:
             time.sleep(0.05)
 
 
-def poll_loop(gate: Gate, relay: McpClient, stop: threading.Event) -> None:
+def poll_loop(gate: Gate, relay: McpClient, stop: threading.Event, pool=None) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    pool = pool or ThreadPoolExecutor(max_workers=8, thread_name_prefix="answer")
     backoff = 0.5
     while not stop.is_set():
         try:
@@ -107,23 +109,30 @@ def poll_loop(gate: Gate, relay: McpClient, stop: threading.Event) -> None:
         else:
             tool = item.get("tool") or item.get("name")
             args = item.get("args") or item.get("arguments") or {}
+        if gate.defer(mid, tool, args):
+            continue
+        # each message is answered on its own pool thread: a slow call (a deliver waiting on the
+        # database, a slow relay reply) never holds up the next one (describe and status have 5 s)
+        pool.submit(answer_one, gate, relay, mid, tool, args)
+
+
+def answer_one(gate: Gate, relay: McpClient, mid: str, tool: str, args: dict) -> None:
+    try:
+        t_call = time.time()
+        result = gate.answer_fast(tool, args)
+        took = time.time() - t_call
+        relay.call("endpoint_reply", {"message_id": mid, "output": result})
+        sent = time.time() - t_call - took
+        if took > 1.0 or sent > 2.0:
+            log(f"slow {tool}: answered in {took:.1f}s, relay reply took {sent:.1f}s")
+        if tool != "status":
+            log(f"{tool} {mid} -> {json.dumps(result, default=str)[:140]}")
+    except Exception as ex:  # noqa: BLE001 - always answer, never stay silent
+        log(f"{tool} failed: {ex}")
         try:
-            if gate.defer(mid, tool, args):
-                continue
-            t_call = time.time()
-            result = gate.answer_fast(tool, args)
-            relay.call("endpoint_reply", {"message_id": mid, "output": result})
-            took = time.time() - t_call
-            if took > 1.0:  # the front door shares this thread with deliver
-                log(f"slow {tool} answer: {took:.1f}s")
-            if tool != "status":
-                log(f"{tool} {mid} -> {json.dumps(result, default=str)[:140]}")
-        except Exception as ex:  # noqa: BLE001 - always answer, never stay silent
-            log(f"{tool} failed: {ex}")
-            try:
-                relay.call("endpoint_reply", {"message_id": mid, "error": str(ex)[:300]})
-            except McpError:
-                pass
+            relay.call("endpoint_reply", {"message_id": mid, "error": str(ex)[:300]})
+        except McpError:
+            pass
 
 
 def main() -> int:
