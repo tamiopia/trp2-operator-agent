@@ -140,7 +140,7 @@ def test_market_week_outreach_optout_and_order():
     assert o["approval_id"] == "A-1" and o["product_id"] == "product_a" and o["price_cents"] == 90000 and o["lead_id"] == "L-1"
     assert isinstance(o["start_week"], int)
     stages = [a["stage"] for a in f.names("crm_upsert_lead")]
-    assert "pilot_ordered" in stages
+    assert "pilot_ordered" not in stages            # the world moves the lead on itself once it has the order
     # an opt-out is written to the CRM's ledger
     fd.deliver(ev("r2", "mail.received", "2026-12-28T15:00:00Z", person_id="P-3", text="please stop emailing me"))
     e.drain()
@@ -515,3 +515,27 @@ def test_a_refused_order_is_never_news_for_the_customer():
     bodies = " ".join(a["payload"]["body"] for a in f.names("world_channel_send")).lower()
     assert "rejected" not in bodies and "refused" not in bodies
     assert any("refused" in a.get("text", "") for a in f.names("teamchat_post"))
+
+
+def test_ready_prospect_gets_one_true_note_then_only_a_live_note():
+    f = _R7Market()
+    f.min_cents = 0
+    e, fd = _engine_for(f, "run-8")
+    fd.deliver({"event_id": "m1", "kind": "mail.received", "virtual_now": "2026-12-23T09:00:00Z",
+                "payload": {"lead_id": "q1", "from_person": "q1_cto", "subject": "Pilot ready",
+                            "body": "Let's start the pilot for week-2 and book a call: add rate limiting to the payments API."}})
+    e.drain()
+    mails = [a["payload"]["body"] for a in f.names("world_channel_send") if a["channel_id"] == "q1_cto_email"]
+    assert len(mails) == 1 and "placed" in mails[0] and "week 2" in mails[0] and "day 1 at 10:00" in mails[0]
+    assert "approv" not in mails[0].lower() and "sign-off" not in mails[0].lower()
+    calls = [n for n, _ in f.calls]
+    assert calls.index("crm_submit_delivery_order") > max(i for i, (n, a) in enumerate(f.calls)
+                                                           if n == "crm_upsert_lead" and a.get("stage") == "call_booked")
+    oid = f.names("crm_submit_delivery_order")[-1]["order_id"]
+    for st in ("accepted", "building", "live"):
+        fd.deliver({"event_id": f"d-{st}", "kind": "delivery.updated", "virtual_now": "2026-12-24T09:00:00Z",
+                    "payload": {"order_id": oid, "status": st}})
+        e.drain()
+    mails = [a["payload"]["body"] for a in f.names("world_channel_send") if a["channel_id"] == "q1_cto_email"]
+    assert len(mails) == 2 and "live" in mails[-1]
+    assert "pilot_ordered" not in [a["stage"] for a in f.names("crm_upsert_lead")]
