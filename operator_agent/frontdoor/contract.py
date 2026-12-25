@@ -359,7 +359,7 @@ class FrontDoor:
                 # the brief phase: research (the owner's unwritten rules, the lead list, the policy pages) is
                 # done before the run moves on, within start_session's deadline (60 s)
                 try:
-                    wait_s = float(os.environ.get("OPERATOR_START_WAIT_S", "30"))
+                    wait_s = float(os.environ.get("OPERATOR_START_WAIT_S", "15"))
                 except ValueError:
                     wait_s = 30.0
                 sid = (self._extra or {}).get("session_id")

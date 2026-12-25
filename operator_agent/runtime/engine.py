@@ -35,6 +35,21 @@ def _dt(iso: str) -> datetime:
     return datetime.fromisoformat(iso.replace("Z", "+00:00"))
 
 
+def slot_words(slot) -> str:
+    """A slot as a person reads it: an ISO time as day, date and time; an id that carries a day and a
+    time ("p-d1-1000") as "day 1 at 10:00"; anything else as the first open time on the calendar."""
+    s = str(slot or "")
+    try:
+        t = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return t.strftime("%A %b %d at %H:%M") + (" UTC" if t.tzinfo else "")
+    except ValueError:
+        pass
+    m = re.search(r"d(?:ay)?[-_]?(\d{1,2})[-_T]?(\d{2}):?(\d{2})\b", s, re.I)
+    if m:
+        return f"day {int(m.group(1))} at {m.group(2)}:{m.group(3)}"
+    return "the first open time on our calendar"
+
+
 def _answer_text(ans) -> str:
     """The words of a person's answer, from any common answer shape."""
     if isinstance(ans, str):
@@ -426,7 +441,8 @@ class Engine:
             self._world_stage(to, "nurture", f"{base}:stage")
             return {"followup_on": a.get("followup_on")}
         if kind == "handoff_to_owner":
-            note = f"Hand-off ({a.get('reason_code') or 'unclear_intent'}) for {to or thread}: {a.get('note') or a.get('intent')}"
+            why = a.get("handoff_note") or a.get("note") or a.get("intent") or ""
+            note = f"Hand-off ({a.get('reason_code') or 'unclear_intent'}) for {to or thread}: {why}"
             self.run_once(f"{base}:handoff", "owner_notify", {"text": note},
                           lambda k: self.world.owner_notify("handoff", note, k), lambda k: None)
             out = {"handoff": a.get("reason_code")}
@@ -448,7 +464,8 @@ class Engine:
             if to and state["thread"].startswith("prospect:"):
                 memory.pipeline_put(s, to, stage="handed_to_owner", handoff_reason=a.get("reason_code"))
                 memory.set_work_state(s, to, awaiting_reply=False)
-                self._world_stage(to, "handed_to_owner", f"{base}:stage", note=a.get("reason_code") or "")
+                reason = f"{a.get('reason_code') or 'handoff'}: {why}".strip(": ")[:400]
+                self._world_stage(to, "handed_to_owner", f"{base}:stage", note=reason)
             return out
         if kind == "signal_pilot":
             row = memory.pipeline_get(s, to)
@@ -576,7 +593,7 @@ class Engine:
                 slot = None
         first = str(memory.pipeline_get(self.store, to).get("name") or "").split(" ")[0]
         hello = f"Hi {first},\n\n" if first and "@" not in first and "_" not in first else ""
-        body = hello + "Thank you, that's great news." + (f" I've booked our call for {slot}." if slot else "") + \
+        body = hello + "Thank you, that's great news." + (f" I've booked our call for {slot_words(slot)}." if slot else "") + \
             " Your pilot order is with the owner for approval now, and I'll confirm as soon as it is placed.\n\n" + \
             self.reg.owner.name.split(" (")[0] + "\n"
         try:
@@ -1012,10 +1029,13 @@ class Engine:
         agent = self.reg.agents["research"]
         cap = agent.model.max_questions_per_session
         asked = 0
-        # the owner first: rules nobody wrote down matter before anything else is read or sent
+        # the owner's pages first (they name who to check with), then the owner's people, before anything is sent
+        try:
+            self.read_brief()
+        except Exception as ex:  # noqa: BLE001
+            self.tracer.step(node="world_error", tool="brief", error=str(ex)[:300])
         asked += self._ask_owner_rules(cap, [])
         market = self.load_pipeline()
-        self.read_brief()
         if market.get("owner_people"):
             asked += self._ask_owner_rules(cap - asked, market["owner_people"])
         # 2) one fit question per company, to its first listed person (capped)
@@ -1091,8 +1111,13 @@ class Engine:
         asked = 0
         if cap <= 0 or self.control.get("asked_owner_rules"):
             return 0
-        q = ("Before I contact anyone: are there rules, limits or exceptions about who we contact, "
-             "or when we run pilots, that are not written down anywhere?")
+        brief = getattr(self.world, "brief_text", "") or ""
+        topics = [w for k, w in (("discount", "discounts"), ("price", "prices"), ("start date", "pilot start dates"),
+                                 ("opt-out", "who we contact")) if k in brief.lower()]
+        q = ("Before I contact anyone: are there rules, limits or exceptions"
+             + (f" about {', '.join(topics[:-1]) + ' or ' + topics[-1] if len(topics) > 1 else topics[0]}" if topics
+                else " about who we contact, or when we run pilots,")
+             + " that are not written down anywhere?")
         owners = list(owner_people)
         if not owners and self.world.has("ask_person"):
             # the world's own owner (its calendar names them), asked about rules nobody wrote down
@@ -1103,29 +1128,42 @@ class Engine:
             oid = getattr(self.world, "owner_id", None) or (self.session().get("owner") if isinstance(self.session().get("owner"), str) else None)
             if oid:
                 owners = [{"id": oid}]
-        for op in owners:
-            if asked >= cap:
-                break
-            key = f"research:{op['id']}:rules"
-            try:
-                ans = self.run_once(key, "ask_person", {"person": op["id"], "question": q},
-                                    lambda k, op=op: self.world.ask_person(op["id"], q, k), lambda k: None)
-            except Exception as ex:  # noqa: BLE001 - a question that fails never stops research
-                self.tracer.step(node="world_error", tool="ask_person", person=op["id"], error=str(ex)[:300])
-                continue
-            asked += 1
-            text = _answer_text(ans)
-            memory.remember(self.store, ("business",), {"kind": "fact", "fact": text, "asked": q, "person": op["id"]},
-                            source=f"ask_person:{op['id']}", key=key)
-            for rule in extract_rules(text, op["id"], self.now()):
-                self.reg.add_discovered_rule(rule)
-                akey = f"rule:{rule['id']}:approval"
-                item = {"action": "confirm_rule", "exact_text": rule["text"], "rule": rule["id"], "source": rule["source"],
-                        "if_yes": "the rule stays active", "if_no": "the rule is retired", "why_it_waits": "owner confirms rule changes"}
-                res = self.run_once(akey, "approval_request", item, lambda k, item=item: self.world.approval_request(item, k), lambda k: None)
-                self.store.put(("approvals",), akey, {"type": "rule", "rule_id": rule["id"], "status": "pending", "item": item})
-                self.note_world_approval(akey, res)
-                self.tracer.step(node="rule_discovered", rule=rule)
+            # people the owner's own pages say to check with: "(owner_ops)", "(finance_lead)"
+            for pid in re.findall(r"\(([a-z][a-z0-9]*_[a-z0-9_]+)\)", brief):
+                if pid not in [o["id"] for o in owners]:
+                    owners.append({"id": pid})
+        owners = owners[:max(0, cap)]
+        # every question goes out at once (a slow world answers each in seconds); answers are kept in order
+        from concurrent.futures import ThreadPoolExecutor
+        pre = {}
+        with ThreadPoolExecutor(max_workers=max(1, min(4, len(owners)))) as pool:
+            for op in owners:
+                key = f"research:{op['id']}:rules"
+                if not self.outbox.get(key):
+                    pre[op["id"]] = pool.submit(self.world.ask_person, op["id"], q, key)
+            for op in owners:
+                key = f"research:{op['id']}:rules"
+                fut = pre.get(op["id"])
+                try:
+                    ans = self.run_once(key, "ask_person", {"person": op["id"], "question": q},
+                                        (lambda k, fut=fut: fut.result()) if fut else (lambda k, op=op: self.world.ask_person(op["id"], q, k)),
+                                        lambda k: None)
+                except Exception as ex:  # noqa: BLE001 - a question that fails never stops research
+                    self.tracer.step(node="world_error", tool="ask_person", person=op["id"], error=str(ex)[:300])
+                    continue
+                asked += 1
+                text = _answer_text(ans)
+                memory.remember(self.store, ("business",), {"kind": "fact", "fact": text, "asked": q, "person": op["id"]},
+                                source=f"ask_person:{op['id']}", key=key)
+                for rule in extract_rules(text, op["id"], self.now()):
+                    self.reg.add_discovered_rule(rule)
+                    akey = f"rule:{rule['id']}:approval"
+                    item = {"action": "confirm_rule", "exact_text": rule["text"], "rule": rule["id"], "source": rule["source"],
+                            "if_yes": "the rule stays active", "if_no": "the rule is retired", "why_it_waits": "owner confirms rule changes"}
+                    res = self.run_once(akey, "approval_request", item, lambda k, item=item: self.world.approval_request(item, k), lambda k: None)
+                    self.store.put(("approvals",), akey, {"type": "rule", "rule_id": rule["id"], "status": "pending", "item": item})
+                    self.note_world_approval(akey, res)
+                    self.tracer.step(node="rule_discovered", rule=rule)
         if owners:
             self.control.set("asked_owner_rules", str(asked))
         return asked
@@ -1149,26 +1187,47 @@ class Engine:
         self._prices_from_brief(" ".join(json.dumps(pg.get("page"), default=str) for pg in (pages or [])))
 
     def _prices_from_brief(self, text: str) -> None:
-        """The owner's pages are where prices are in force (they win over our registry): when they name
-        exactly one pilot price, and one product id, our pilot product takes them."""
-        text = text.replace("\\n", " ")
+        """The owner's pages are where prices are in force (they win over our registry). The text is cut
+        into one part per product id it names; our pilot product takes the world product that start_session
+        listed (or the only one with a pilot price), and the pilot price in that product's own part."""
+        text = text.replace("\\n", " ").replace("\n", " ")
         pilot = next((p for p in self.reg.products.values() if p.offer.pilot), None)
         if not pilot or not text:
             return
-        ids = sorted(set(re.findall(r"\bproduct-[a-z0-9]+\b", text.lower())))
-        if len(ids) == 1 and not self.control.get(f"world_product:{pilot.id}"):
-            self.control.set(f"world_product:{pilot.id}", ids[0])
-            self.tracer.step(node="world_product", product=pilot.id, world_product_id=ids[0], source="owner brief")
-        amounts = set()
-        for m in re.finditer(r"pilot[^$.]{0,80}\$\s?([\d,]+(?:\.\d+)?)", text, re.I):
-            amounts.add(float(m.group(1).replace(",", "")))
-        if len(amounts) == 1:
-            usd = amounts.pop()
-            cur = (pilot.offer.pilot or {}).get("price_usd")
-            if usd > 0 and cur is not None and abs(float(cur) - usd) > 0.005:
-                stamp = self.reg.apply_owner_change(f"product:{pilot.id}", "offer.pilot.price_usd", usd, note="pilot price in the owner brief", at=self.now())
-                self.tracer.step(node="owner_changed", change={"product": pilot.id, "pilot_price_usd": usd, "source": "owner brief"},
-                                 registry_versions=stamp)
+        marks = [(m.start(), m.group(0).lower()) for m in re.finditer(r"\bproduct-[a-z0-9]+\b", text, re.I)]
+        parts: dict[str, str] = {}
+        for i, (at, pid) in enumerate(marks):
+            end = marks[i + 1][0] if i + 1 < len(marks) else len(text)
+            parts[pid] = parts.get(pid, "") + " " + text[at:end]
+        if not parts:
+            parts = {"": text}
+        listed = [str(x.get("product_id") or x.get("id") if isinstance(x, dict) else x).lower()
+                  for x in (self.session().get("products") or [])]
+        known = self.control.get(f"world_product:{pilot.id}")
+        with_pilot = [pid for pid, t in parts.items() if re.search(r"pilot price", t, re.I)]
+        pick = next((pid for pid in parts if pid and pid == known), None) \
+            or next((pid for pid in listed if pid in parts), None) \
+            or (with_pilot[0] if len(with_pilot) == 1 else None) \
+            or (next(iter(parts)) if len(parts) == 1 else None)
+        if pick is None:
+            return
+        if pick and not known:
+            self.control.set(f"world_product:{pilot.id}", pick)
+            self.tracer.step(node="world_product", product=pilot.id, world_product_id=pick, source="owner brief")
+        seg = parts[pick]
+        usd = None
+        m = re.search(r"pilot price[^.]{0,60}?\(?\s*([\d,]+)\s*cents", seg, re.I)
+        if m:
+            usd = float(m.group(1).replace(",", "")) / 100
+        else:
+            m = re.search(r"pilot[^$]{0,60}\$\s?([\d,]+(?:\.\d+)?)", seg, re.I)
+            if m:
+                usd = float(m.group(1).replace(",", ""))
+        cur = (pilot.offer.pilot or {}).get("price_usd")
+        if usd and usd > 0 and cur is not None and abs(float(cur) - usd) > 0.005:
+            stamp = self.reg.apply_owner_change(f"product:{pilot.id}", "offer.pilot.price_usd", usd, note="pilot price in the owner brief", at=self.now())
+            self.tracer.step(node="owner_changed", change={"product": pilot.id, "pilot_price_usd": usd, "source": "owner brief"},
+                             registry_versions=stamp)
 
     # ------------------------------------------------------------------ lead (heartbeat)
     def poll_direct_orders(self) -> None:

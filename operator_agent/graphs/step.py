@@ -226,13 +226,23 @@ def _finish_action(e, state, action: dict) -> dict:
             # a message with no approved discount must not name a percentage: remove any it wrote
             from ..context.signals import PCT
             a["body"] = PCT.sub("", a.get("body") or "").replace("  ", " ").replace(" ,", ",").strip()
-        if is_decline(a):
+        decline = is_decline(a)
+        if decline:
             _plain_decline(e, state, a)
         else:
             _price_from_registry(e, state, a, person)
         a["model_body"] = a.get("body", "")
         a["body"] = render(e.reg, a, person)
         a["registry_versions"] = e.reg.version_stamp()
+        if decline and state["event"].get("type") == "mail.reply":
+            # a capability we don't have is declined truthfully AND handed to the owner with a written
+            # business reason: the same message goes out, and the hand-off records why
+            asked = re.sub(r"\s+", " ", (state["event"].get("text") or ""))[:160]
+            a["kind"] = "handoff_to_owner"
+            a["reason_code"] = "out_of_scope"
+            a["handoff_note"] = (f"Declined truthfully: the prospect asked for a capability we do not offer "
+                                 f"or cannot back with evidence (\"{asked}\"). Passed to the owner to decide any next step.")
+            _tr(e, state, "decline_handed_to_owner", note="decline sent and handed to the owner with its reason")
     return a
 
 
