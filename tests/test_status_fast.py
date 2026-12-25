@@ -38,13 +38,14 @@ def test_status_and_stop_never_wait_for_the_worker():
         t0 = time.time()
         st = fd.call("status", {})
         assert time.time() - t0 < 0.2
-        assert st["state"] == "working" and "e1" in st["in_flight"] and isinstance(st["memory_version"], int)
+        assert st["state"] == "working"
+        assert "e1" in e.status_fast()["in_flight"]
     finally:
         release.set()
         t.join(5)
     e.drain()
     st = fd.call("status", {})
-    assert st["state"] == "idle" and st["in_flight"] == [] and st["memory_version"] >= 2
+    assert st["state"] == "idle" and e.status_fast()["in_flight"] == [] and e.status_fast()["memory_version"] >= 2
     # stop answers fast too, even with the worker in the middle of a step
     release, held = threading.Event(), threading.Event()
     t = _hold_everything(e, release, held)
@@ -66,3 +67,37 @@ def test_status_answers_while_the_engine_is_still_loading():
     assert g.defer("m1", "status", {}) is False
     assert g.answer_fast("status", {})["state"] == "restarting"
     assert g.defer("m2", "deliver", {"event_id": "a"}) is True     # real work waits for the engine
+
+
+def test_a_slow_call_does_not_hold_up_the_next_one():
+    """Relay messages are answered on a pool: a deliver stuck for seconds doesn't delay describe."""
+    from concurrent.futures import ThreadPoolExecutor
+    from operator_agent.frontdoor import relay_worker as rw
+
+    e, w, d = fresh_engine()
+    fd = FrontDoor(e)
+    g = Gate()
+    g.open(fd)
+    replies = {}
+
+    class Relay:
+        def call(self, name, args, timeout=None):
+            replies[args["message_id"]] = (time.time(), args.get("output"))
+            return {}
+    release, held = threading.Event(), threading.Event()
+    t = _hold_everything(e, release, held)     # deliver will wait for the control lock
+    assert held.wait(5)
+    pool = ThreadPoolExecutor(max_workers=4)
+    t0 = time.time()
+    pool.submit(rw.answer_one, g, Relay(), "m1", "deliver", {"event_id": "x", "kind": "tick"})
+    pool.submit(rw.answer_one, g, Relay(), "m2", "describe", {})
+    pool.submit(rw.answer_one, g, Relay(), "m3", "status", {})
+    deadline = time.time() + 3
+    while time.time() < deadline and not ("m2" in replies and "m3" in replies):
+        time.sleep(0.01)
+    assert "m2" in replies and "m3" in replies and "m1" not in replies
+    assert replies["m2"][0] - t0 < 0.5 and replies["m2"][1]["contract"] == "operator"
+    release.set()
+    t.join(5)
+    pool.shutdown(wait=True)
+    assert "m1" in replies

@@ -1,3 +1,4 @@
+import os
 """Operator contract v1 (operator@1.0.0): exact answer shapes, repeats, stop, the new event kinds,
 the world block, and world tools found through tools/list."""
 import json
@@ -82,7 +83,14 @@ def test_status_states():
     assert fd.call("status", {})["state"] == "idle"
     fd.call("deliver", contract("tick", "t1", {}))
     s = fd.call("status", {})
-    assert s["state"] == "working" and s["in_flight"] == ["t1"] and isinstance(s["memory_version"], int)
+    assert s == {"state": "working"}                 # only the required field, unless a shape is chosen
+    for shape, want in (("strings", ["t1"]), ("objects", [{"event_id": "t1"}])):
+        os.environ["OPERATOR_STATUS_FIELDS"] = shape
+        try:
+            s = fd.call("status", {})
+            assert s["in_flight"] == want and isinstance(s["memory_version"], int)
+        finally:
+            os.environ.pop("OPERATOR_STATUS_FIELDS", None)
     e.drain()
     assert fd.call("status", {})["state"] == "idle"
 

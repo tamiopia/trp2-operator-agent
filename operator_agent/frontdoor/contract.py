@@ -78,6 +78,9 @@ def _safe(sid: str) -> str:
     return "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in sid)[:120]
 
 
+_local = threading.local()
+
+
 class FrontDoor:
     """Each session gets its own data folder (data/sessions/<session_id>/), so one agent process can
     serve many practice runs, and a restart finds the current session from data/current_session."""
@@ -96,10 +99,19 @@ class FrontDoor:
         else:
             self._base = None
         self.engine = engine
+        self._tool_locks = {t: threading.Lock() for t in ("start_session", "deliver", "stop")}
         sid = (engine.session() or {}).get("session_id")
         self._session_id = sid
         if sid:
             engine.tracer.set_run(self.run_dir(sid))   # a restart keeps writing to the same run folder
+
+    @property
+    def _extra(self) -> dict:          # per calling thread: calls are answered on several threads at once
+        return getattr(_local, "extra", None) or {}
+
+    @_extra.setter
+    def _extra(self, v: dict) -> None:
+        _local.extra = v
 
     def run_dir(self, sid: str):
         """OPERATOR_DATA/runs/<session_id>/: every step of one Sim Hours run, and its run-report.md."""
@@ -207,7 +219,16 @@ class FrontDoor:
         else:
             state = "idle"
         self._extra = {**st, "session_id": getattr(self, "_session_id", None)}
-        return {"state": state, "in_flight": list(st.get("in_flight") or [])[:50], "memory_version": int(st.get("memory_version") or 0)}
+        out = {"state": state}
+        # in_flight and memory_version are optional in the contract, and their exact types failed the
+        # check's output schema; they are sent only when OPERATOR_STATUS_FIELDS says which shape to use
+        shape = (os.environ.get("OPERATOR_STATUS_FIELDS") or "").lower()
+        ids = list(st.get("in_flight") or [])[:50]
+        mv = int(st.get("memory_version") or 0)
+        if shape in ("strings", "objects"):
+            out["in_flight"] = ids if shape == "strings" else [{"event_id": i} for i in ids]
+            out["memory_version"] = str(mv) if os.environ.get("OPERATOR_MEMORY_VERSION_TYPE", "").lower() == "string" else mv
+        return out
 
     def write_report_later(self) -> None:
         """run-report.md on a thread of its own: a contract answer never waits for it. One at a time."""
@@ -267,7 +288,12 @@ class FrontDoor:
         if fn is None:
             return {"error": f"unknown tool: {tool}"}
         self._extra = {}
-        out = fn(args)
+        lock = self._tool_locks.get(tool)
+        if lock is None:          # describe and status: no lock, answered from memory
+            out = fn(args)
+        else:                     # one start_session / deliver / stop at a time, so a retry that arrives
+            with lock:            # alongside the first call still gets the first answer
+                out = fn(args)
         if testbed and isinstance(out, dict):
             out = {**out, "_testbed": {"instance": INSTANCE_ID, **(self._extra or {})}}
         return out
