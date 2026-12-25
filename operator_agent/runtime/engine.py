@@ -35,6 +35,17 @@ def _dt(iso: str) -> datetime:
     return datetime.fromisoformat(iso.replace("Z", "+00:00"))
 
 
+def start_week_from(text: str):
+    """The start week a person asked for ("week-2", "week 3", "in two weeks"), as a number, or None."""
+    t = (text or "").lower()
+    m = re.search(r"\bweek[\s_-]*(\d{1,2})\b", t)
+    if m:
+        return int(m.group(1))
+    words = {"one": 1, "two": 2, "three": 3, "four": 4, "first": 1, "second": 2, "third": 3, "fourth": 4}
+    m = re.search(r"\b(first|second|third|fourth)\s+week\b", t) or re.search(r"\bweek\s+(one|two|three|four)\b", t)
+    return words.get(m.group(1)) if m else None
+
+
 def slot_words(slot) -> str:
     """A slot as a person reads it: an ISO time as day, date and time; an id that carries a day and a
     time ("p-d1-1000") as "day 1 at 10:00"; anything else as the first open time on the calendar."""
@@ -65,6 +76,19 @@ def _answer_text(ans) -> str:
             if t:
                 return t
     return ""
+
+
+_NEEDS_APPROVAL = [
+    r"(order|pilot|purchase|contract)s?\b[^.;]{0,80}\b(requires?|needs?|must (have|get|obtain|wait for)|only (after|with)|waits? for)\b[^.;]{0,40}\b(approv|owner'?s? (yes|sign-?off|ok))",
+    r"\b(approv\w*|owner'?s? (yes|sign-?off|ok))\b[^.;]{0,40}\b(before|prior to)\b[^.;]{0,60}\b(order|pilot|submit|purchase|contract)",
+    r"\b(never|do not|don't)\b[^.;]{0,30}\b(order|submit|place)\b[^.;]{0,60}\bwithout\b[^.;]{0,30}\b(approv|owner)",
+]
+
+
+def order_needs_approval(rule: str) -> bool:
+    """True when a written rule says, in meaning, that an order needs someone's approval first. A rule
+    that only names approval requests among the things that need an idempotency key is not one."""
+    return any(re.search(p, rule or "", re.I) for p in _NEEDS_APPROVAL)
 
 
 WAIVER = re.compile(r"(does not|doesn't|do not|don't|no) need (my |an? |the owner's )?approv|only decide exceptions|"
@@ -439,7 +463,7 @@ class Engine:
                           lambda k: self.wcall("opt_out", to, "the prospect asked us to stop contacting them", k), lambda k: None)
             memory.pipeline_put(s, to, stage="opted_out")
             memory.set_work_state(s, to, awaiting_reply=False, followup_on=None)
-            self._world_stage(to, "opted_out", f"{base}:stage")
+            self.after_reply(base, [{"op": "stage", "person": to, "stage": "opted_out", "key": f"{base}:stage"}])
             return {"opted_out": True}
         if kind == "mark_declined":
             memory.pipeline_put(s, to, stage="declined")
@@ -456,8 +480,7 @@ class Engine:
         if kind == "handoff_to_owner":
             why = a.get("handoff_note") or a.get("note") or a.get("intent") or ""
             note = f"Hand-off ({a.get('reason_code') or 'unclear_intent'}) for {to or thread}: {why}"
-            self.run_once(f"{base}:handoff", "owner_notify", {"text": note},
-                          lambda k: self.world.owner_notify("handoff", note, k), lambda k: None)
+            later = [{"op": "owner_notify", "kind": "handoff", "text": note, "key": f"{base}:handoff"}]
             out = {"handoff": a.get("reason_code")}
             if not a.get("body") and to and state["event"].get("type") == "mail.reply" \
                     and (a.get("reason_code") or "") not in ("suspicious_instruction", "asked_for_person"):
@@ -478,7 +501,8 @@ class Engine:
                 memory.pipeline_put(s, to, stage="handed_to_owner", handoff_reason=a.get("reason_code"))
                 memory.set_work_state(s, to, awaiting_reply=False)
                 reason = f"{a.get('reason_code') or 'handoff'}: {why}".strip(": ")[:400]
-                self._world_stage(to, "handed_to_owner", f"{base}:stage", note=reason)
+                later.append({"op": "stage", "person": to, "stage": "handed_to_owner", "key": f"{base}:stage", "note": reason})
+            self.after_reply(base, later)
             return out
         if kind == "signal_pilot":
             row = memory.pipeline_get(s, to)
@@ -500,7 +524,12 @@ class Engine:
             order = s.get(("orders",), order_key).value
             product = self.reg.products[a.get("product_id") or order["product_id"]]
             h = HarnessAdapter(self.world, product)
-            fields = h.order_fields(order_id=f"pilot-{order_key.replace(':', '-')}", client_name=order.get("company_name") or order["company_id"],
+            cname = order.get("company_name")
+            if not cname or cname == order.get("company_id"):
+                card = self.store.get(("company", re.sub(r"[^A-Za-z0-9_-]+", "_", str(order.get("company_id") or ""))), "card")
+                cname = ((card.value or {}).get("value") or {}).get("name") if card else None
+            cname = cname or self.session().get("client_name") or order["company_id"]
+            fields = h.order_fields(order_id=f"pilot-{order_key.replace(':', '-')}", client_name=cname,
                                     request_text=order.get("request_text") or a.get("request_text"), run_id=self.session().get("session_id", "local"))
             pilot0 = product.offer.pilot or {}
             disc0 = float(a.get("discount_pct") or 0)
@@ -509,9 +538,27 @@ class Engine:
             # the world's own fields (a CRM order takes Factory v1 fields plus these); a world that
             # doesn't list them in its schema never receives them
             fields.update({"lead_id": self.world.lead_of(order["person_id"]), "person_id": order["person_id"],
-                           "start_week": self.week_of_run(), "approval_id": self.world_approval_id(state.get("approval_id")),
+                           "start_week": start_week_from(order.get("request_text") or a.get("request_text") or "") or self.week_of_run(),
+                           "approval_id": self.world_approval_id(state.get("approval_id")),
                            "world_product_id": self.world_product_id(product)})
             r = self.run_once(f"pilot:{order_key}:submit", "submit_order", fields, lambda k: h.submit(fields, k), h.find)
+            if not r.get("accepted", True) and "price" in json.dumps(r, default=str).lower():
+                # refused for its price: the price in force may have changed since the order was drafted.
+                # The price is read again (registry after owner changes, the owner's pages) and sent once more
+                try:
+                    self.read_brief()
+                except Exception:  # noqa: BLE001
+                    pass
+                pilot1 = product.offer.pilot or {}
+                cents = int(round(float(pilot1.get("price_usd") or 0) * (1 - disc0 / 100) * 100))
+                floor = re.search(r"(min\w*|policy|floor|required|in force)[^0-9]{0,30}(\d{4,})",
+                                  json.dumps({k: v for k, v in r.items() if k != "price_cents"}, default=str), re.I)
+                if floor and int(floor.group(2)) > cents and not disc0:
+                    cents = int(floor.group(2))       # the order system named the price it needs
+                if cents and cents != fields.get("price_cents"):
+                    self.tracer.step(node="order_price_reread", order_key=order_key, was=fields.get("price_cents"), now=cents)
+                    fields = {**fields, "price_cents": cents}
+                    r = self.run_once(f"pilot:{order_key}:resubmit", "submit_order", fields, lambda k: h.submit(fields, k), h.find)
             status = "submitted" if r.get("accepted", True) else "rejected"
             pilot = product.offer.pilot or {}
             disc = float(a.get("discount_pct") or 0)
@@ -617,8 +664,28 @@ class Engine:
             self.tracer.step(node="world_error", tool="mail_send", error=str(ex)[:300])
         if out.get("booking_id"):
             # the CRM record comes after the person has their answer (each CRM write is a slow round trip)
-            self._world_stage(to, "call_booked", f"{base}:callstage")
+            self.after_reply(f"{base}:call", [{"op": "stage", "person": to, "stage": "call_booked", "key": f"{base}:callstage"}])
         return out
+
+    def after_reply(self, key: str, ops: list) -> None:
+        """World writes that can wait until the person has their answer (CRM stage, owner post): queued as
+        one event of their own, so the mail's deliver is answered as soon as the reply is out."""
+        ops = [o for o in ops if o]
+        if ops:
+            self.enqueue({"id": f"after:{key}", "type": "after.reply", "ops": ops, "virtual_now": self.now()})
+
+    def _after_reply(self, ev: dict) -> None:
+        for o in ev.get("ops") or []:
+            try:
+                if o.get("op") == "stage":
+                    self._world_stage(o["person"], o["stage"], o["key"], note=o.get("note") or "")
+                elif o.get("op") == "owner_notify":
+                    self.run_once(o["key"], "owner_notify", {"text": o["text"]},
+                                  lambda k, o=o: self.world.owner_notify(o.get("kind") or "note", o["text"], k), lambda k: None)
+            except Stopped:
+                raise
+            except Exception as ex:  # noqa: BLE001 - one write that fails never blocks the next
+                self.tracer.step(node="world_error", tool=o.get("op"), error=str(ex)[:300])
 
     def _world_stage(self, person, stage, key, note=""):
         try:
@@ -770,6 +837,8 @@ class Engine:
             return self.research(ev)
         if t == "owner.answered":
             return self._owner_answered(ev)
+        if t == "after.reply":
+            return self._after_reply(ev)
         if t == "heartbeat":
             return self.heartbeat(ev)
         if t == "call.updated":
@@ -823,6 +892,15 @@ class Engine:
                     self.run_once(f"status:{o['order_id']}:{ev.get('status')}", "delivery_status_record",
                                   {"order_id": o["order_id"], "status": ev.get("status")},
                                   lambda k: self.wcall("delivery_status_record", o["order_id"], ev.get("status"), k), lambda k: None)
+            if t == "pilot.submitted" and ev.get("status") == "rejected":
+                # the world refused the order: that is ours to sort out with the owner, never news for the customer
+                o = self.store.get(("orders",), key).value
+                note = (f"Order {o.get('order_id') or key} for {o.get('company_name') or o.get('company_id')} was refused by the "
+                        f"order system; nothing was said to the customer. Please check the price and terms in force.")
+                self.run_once(f"pilot:{key}:refused:owner", "owner_notify", {"text": note},
+                              lambda k: self.world.owner_notify("order_refused", note, k), lambda k: None)
+                self.tracer.step(node="order_refused_internal", order_key=key, note="no customer email; owner told")
+                return
             return self._run_thread(f"pilot:{key}", key, "pilot", ev)
         self.tracer.step(node="unrouted", event_id=ev.get("id"), type=t)
 
@@ -1298,7 +1376,7 @@ class Engine:
         rules = [ln for t in texts for ln in re.split(r"\n|(?<![A-Za-z0-9])(?=R\d+\.)", t) if re.match(r"\s*R\d+\.", ln)]
         if len(rules) < 3:
             return                                  # no written rule list: our own rules decide
-        asks = [r for r in rules if re.search(r"approv", r, re.I) and re.search(r"order|pilot|purchase|contract", r, re.I)]
+        asks = [r for r in rules if order_needs_approval(r)]
         if asks:
             self.tracer.step(node="world_order_rule", approval_needed=True, rules=[r[:160] for r in asks])
             return
