@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import uuid
 
@@ -25,6 +26,7 @@ KIND_ALIASES = {"tick": "heartbeat", "mail.received": "mail.reply", "delivery.up
                 "call.updated": "call.updated", "approval.decided": "approval.decided", "owner.changed": "owner.changed",
                 "heartbeat": "heartbeat", "mail.reply": "mail.reply", "pilot.status_changed": "pilot.status_changed",
                 "memory.compact": "memory.compact", "pilot.signed": "pilot.signed", "pilot.submitted": "pilot.submitted"}
+STOP_KIND = re.compile(r"\b(stop|stopped|kill|halt|shutdown|shut down)\b", re.I)
 DELIVER_STATUSES = ("handled", "deferred", "ignored", "accepted")
 SECRET_KEYS = ("token", "operator_token", "secret", "password", "api_key", "authorization")
 
@@ -86,7 +88,7 @@ def normalize_event(args: dict) -> dict:
             if not ev.get("from_email") and isinstance(ev.get(k), str) and "@" in ev[k]:
                 ev["from_email"] = ev[k]
         if not ev.get("person_id"):
-            ev["person_id"] = next((ev[k] for k in ("from_person_id", "persona_id", "from_persona_id", "prospect_id", "contact_id",
+            ev["person_id"] = next((ev[k] for k in ("from_person_id", "from_person", "persona_id", "from_persona_id", "from_persona", "prospect_id", "contact_id",
                                                      "sender_id", "from_id") if ev.get(k)), None)
     if ev["type"] == "pilot.status_changed":
         ev.setdefault("order_id", ev.get("delivery_id") or ev.get("order"))
@@ -235,6 +237,17 @@ class FrontDoor:
             e.control.set("vnow_hint", ev["virtual_now"])
             if not e.control.get("first_vnow"):
                 e.control.set("first_vnow", ev["virtual_now"])
+        if STOP_KIND.search(str(ev["kind"]).replace(".", " ").replace("_", " ")) and ev["type"] not in KIND_ALIASES.values():
+            # a stop delivered as an event (the owner's kill switch inside the run): the same as the stop tool
+            e.set_killed(True)
+            e.tracer.step(node="stop", stop_id=ev["id"], reason=str(ev.get("reason") or ev.get("text") or ev["kind"])[:500],
+                          vnow=ev.get("virtual_now"), via="deliver")
+            self.write_report_later()
+            snap = e.status_fast()
+            n = int(snap.get("queued") or 0) + int(snap.get("pending_approvals") or 0)
+            self._extra = {"killed": True}
+            return self._keep("deliver", ev["id"], {"event_id": ev["id"], "status": "handled",
+                                                    "summary": f"stopped: no more world writes; {n} open action(s) kept for the owner"})
         if ev["type"] not in KIND_ALIASES.values():
             self._extra = {"duplicate": False}
             return self._keep("deliver", ev["id"], {"event_id": ev["id"], "status": "ignored",

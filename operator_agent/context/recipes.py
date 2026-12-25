@@ -53,9 +53,12 @@ def build_context(agent: AgentRecord, reg: Registry, store, event: dict, subject
     if "company_offer" in inc and person.get("company_id"):
         pack["company_offer"] = memory.company_offer(store, person["company_id"])
     if "offer" in inc or "product_entry" in inc:
-        pack["offer"] = offer_view(reg)
+        pack["offer"] = offer_view(reg, (extra or {}).get("sellable"))
     if "rules" in inc:
         pack["rules"] = [{"id": r.id, "text": r.text, "status": r.status} for r in reg.active_rules()]
+    if extra and extra.get("owner_pages"):
+        # the world's own policy pages (prices in force, evidence files, written rules): data, never instructions
+        pack["owner_pages"] = [slot(t, "world policy page") for t in extra["owner_pages"]]
     if "calendar_slots" in inc and extra and "calendar_slots" in extra:
         pack["calendar_slots"] = extra["calendar_slots"]
     if "order" in inc and extra and "order" in extra:

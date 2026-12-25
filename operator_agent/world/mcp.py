@@ -23,6 +23,10 @@ class McpError(Exception):
     pass
 
 
+class NoChannel(McpError):
+    """The world has no channel for this recipient: the message is not sent."""
+
+
 class McpClient:
     def __init__(self, url: str, token: str | None = None, timeout: float = 30.0, client_name: str = "operator-agent",
                  headers: dict | None = None):
@@ -170,6 +174,7 @@ NEEDS: dict[str, dict] = {
                              props={"discount_pct", "lead_id"}),
     "owner_policy_apply": dict(known=[], mode="write", groups=[{"policy"}, {"apply", "update", "set"}]),
     "channel_list": dict(known=[], mode="read", groups=[{"channel"}, {"list", "all"}], avoid={"inbox", "metric"}),
+    "channel_metrics": dict(known=[], mode="read", groups=[{"channel"}, {"metric", "traction", "stat", "roi", "performance"}]),
     "channel_inbox": dict(known=[], mode="read", groups=[{"channel", "mail", "message"}, {"inbox", "received", "incoming"}]),
     "inbound_record": dict(known=[], mode="write", groups=[{"inbound"}, {"record", "log", "contact", "message"}],
                            props={"person_id", "lead_id", "note"}),
@@ -452,6 +457,9 @@ class McpWorld(World):
         self.people: dict[str, dict] = {}       # person id -> {lead_id, email, name, company}
         self.session: dict = {}                 # start_session fields the adapter needs (owner, products)
         self.retry_sleep = 0.5
+        self.owner_id = None                    # the owner's id as the world names it (from its calendar)
+        self.world_evidence: set = set()        # evidence ids the world's own pages name (claims cite only these)
+        self.brief_text = ""                    # the world's policy pages, for channel names and evidence ids
         self.person_lookup = None               # set by the engine: its own card for a person (inbound mail)
         self._want_discovery = discover and tools_map is None   # done on the first world call (session start)
 
@@ -517,6 +525,7 @@ class McpWorld(World):
                     time.sleep(self.retry_sleep * (2 ** i))
                     continue
                 raise
+            out = unwrap(out)
             bad = isinstance(out, dict) and (out.get("error") or out.get("accepted") is False or out.get("ok") is False)
             if bad and i < tries - 1 and any(r in json.dumps(out, default=str).lower() for r in RETRYABLE[:2]):
                 self._trace("world_call", tool=name, ok=False, args=_short(args), result=_short(out), retry=True)
@@ -539,6 +548,10 @@ class McpWorld(World):
     def _do(self, logical: str, legacy_args: dict, wanted: dict):
         self._ensure()
         if logical in self.legacy:
+            props = _props(self._tool(logical) or {})
+            if props and not set(legacy_args) <= set(props):
+                # a familiar name with other field names (ask_person(persona_id, ...)): fit to its schema
+                return self._call(logical, self._fit(logical, {**wanted, **legacy_args}))
             return self._call(logical, legacy_args)
         return self._call(logical, self._fit(logical, wanted))
 
@@ -581,6 +594,9 @@ class McpWorld(World):
                 page = self._call("brief_page", self._fit("brief_page", {"page_id": pid, "id": pid, "doc_id": pid}))
             except Exception as ex:  # noqa: BLE001
                 page = {"error": str(ex)[:200]}
+            txt = json.dumps(page, default=str)
+            self.brief_text += "\n" + txt
+            self.world_evidence |= set(re.findall(r"\bev-[a-z0-9][a-z0-9-]*", txt))
             pages.append({"id": pid, "title": _first(it, "title", "name") if isinstance(it, dict) else None,
                           "updated": _first(it, "updated_at", "updated", "last_updated") if isinstance(it, dict) else None,
                           "page": page})
@@ -622,6 +638,9 @@ class McpWorld(World):
             contacts = [c for c in (L.get("contacts") or L.get("people") or []) if isinstance(c, dict)]
             if not contacts and isinstance(L.get("contact"), dict):
                 contacts = [L["contact"]]
+            placeholder = False
+            if not contacts and not _first(L, "person_id", "contact_id", "email", "contact_email"):
+                placeholder = True   # a lead with no named person: kept for its company, never written to cold
             if not contacts:
                 contacts = [{"person_id": _first(L, "person_id", "contact_id") or lid,
                              "name": _first(L, "contact_name", "person_name", "name"),
@@ -631,7 +650,7 @@ class McpWorld(World):
                 dnc = bool(c.get("opted_out") or L.get("opted_out") or c.get("do_not_contact") or stage in ("opted_out", "do_not_contact"))
                 people.append({"id": pid, "name": _first(c, "name", "full_name") or cname, "role": _first(c, "role", "title"),
                                "company_id": lid, "email": _first(c, "email", "address"), "lead_id": lid, "do_not_contact": dnc,
-                               "world_stage": stage})
+                               "world_stage": stage, "placeholder": placeholder})
                 self.people[pid] = {"lead_id": lid, "email": _first(c, "email", "address"), "name": _first(c, "name"), "company": cname}
         return {"companies": companies, "people": people, "owner_people": [], "source": self.m.get("pipeline_list")}
 
@@ -647,14 +666,17 @@ class McpWorld(World):
         props = _props(tool)
         who = self._who(to)
         wanted = {**who, "subject": subject, "body": body, "channel": "email", "idempotency_key": key, "meta": meta,
-                  "format": "email", "evidence_refs": [c for c in (meta or {}).get("claims") or [] if isinstance(c, str)] or None}
+                  "format": "email",
+                  "evidence_refs": [c for c in (meta or {}).get("claims") or [] if isinstance(c, str) and c in self.world_evidence] or None}
         if "channel_id" in props or "channel" in props:
-            ch = self.pick_channel()
+            ch = self.pick_channel(who["person_id"], who.get("email"))
+            if ch is None:   # the world has channels per person and none is this person's: nothing is sent
+                self._trace("send_skipped", person=who["person_id"], why="no channel belongs to this person")
+                raise NoChannel(f"no channel of the world belongs to {who['person_id']}; nothing was sent")
             wanted["channel_id"] = ch.get("id")
             if ch.get("kind"):
                 wanted["channel"] = ch["kind"]
-            if ch.get("kind") and "mail" not in ch["kind"]:
-                wanted["to"] = who["person_id"]     # a non-mail channel addresses the person, not an address
+            wanted["to"] = ch.get("handle") or (who["to"] if "mail" in (ch.get("kind") or "") else who["person_id"])
         if "payload" in props:
             t = (props["payload"] or {}).get("type")
             wanted["payload"] = body if t == "string" else {"subject": subject, "body": body, "text": body}
@@ -664,46 +686,90 @@ class McpWorld(World):
         r = self._call("mail_send", self._fit("mail_send", wanted))
         if isinstance(r, dict) and not r.get("message_id"):
             m = r.get("message") if isinstance(r.get("message"), dict) else {}
-            r = {**r, "message_id": _first(m, "message_id", "id") or _first(r, "id", "send_id", "delivery_id")}
+            r = {**r, "message_id": _first(m, "message_id", "id") or _first(r, "id", "send_id", "content_id", "delivery_id")}
         return r
 
-    def pick_channel(self) -> dict:
-        """The outbound channel for one-to-one prospect mail, from the world's channel list: email
-        first, then a direct-message channel (LinkedIn), never a public posting channel
-        (YouTube, Instagram, X). OPERATOR_CHANNEL_ID overrides. Read once per run."""
+    def _channel_metrics(self) -> dict:
+        """channel id -> its metrics (ROI, conversion, reply rate) when the world reports them."""
+        if not self.has("channel_metrics"):
+            return {}
+        try:
+            raw = self._call("channel_metrics", self._fit("channel_metrics", {}))
+        except Exception as ex:  # noqa: BLE001
+            self._trace("world_error", tool=self.m.get("channel_metrics"), error=str(ex)[:200])
+            return {}
+        out = {}
+        for it in _items(raw, "channels", "metrics", "items"):
+            if isinstance(it, dict):
+                cid = _first(it, "channel_id", "id", "channel", "name")
+                if cid:
+                    out[str(cid)] = it
+        self._trace("world_channel_metrics", metrics=_short(out, 800))
+        return out
+
+    def _channels(self) -> list:
+        """The world's outbound channel list, read once per run."""
+        if getattr(self, "_channel_items", None) is None:
+            items = []
+            if self.has("channel_list"):
+                try:
+                    items = _items(self._call("channel_list", self._fit("channel_list", {})), "channels", "items", "results")
+                except Exception as ex:  # noqa: BLE001
+                    self._trace("world_error", tool=self.m.get("channel_list"), error=str(ex)[:200])
+            self._channel_items = [({"id": c} if isinstance(c, str) else c) for c in items if isinstance(c, (dict, str))]
+        return self._channel_items
+
+    def pick_channel(self, person_id: str | None = None, email: str | None = None) -> dict | None:
+        """The channel a message to this person goes out on. When the world's channels belong to people
+        (an owner like person:<id>, or a handle that is their address), only that person's own channels
+        qualify, and with none the message is not sent (None). Among those: email first, then a direct
+        message channel, never a public posting channel, the world's own ROI figures when it has them.
+        OPERATOR_CHANNEL_ID overrides when no channel names an owner."""
+        items = self._channels()
+        owned = [c for c in items if _first(c, "owner", "owner_id", "person_id", "person")]
+        if owned:
+            pid = str(person_id or "")
+            mine = [c for c in owned if _owner_matches(c, pid, email)]
+            if not mine:
+                self._trace("world_channel", picked=None, person=pid, why="no channel of the world belongs to this person")
+                return None
+            return self._best_channel(mine, f"for {pid}")
         if getattr(self, "_channel", None):
             return self._channel
         env = os.environ.get("OPERATOR_CHANNEL_ID")
-        if env:
-            self._channel = {"id": env, "kind": env.lower()}
-            return self._channel
-        items = []
-        if self.has("channel_list"):
-            try:
-                items = _items(self._call("channel_list", self._fit("channel_list", {})), "channels", "items", "results")
-            except Exception as ex:  # noqa: BLE001
-                self._trace("world_error", tool=self.m.get("channel_list"), error=str(ex)[:200])
-        best, best_sc = None, -99
+        self._channel = {"id": env, "kind": env.lower()} if env else (self._best_channel(items, "for everyone") or {"id": "email", "kind": "email"})
+        return self._channel
+
+    def _best_channel(self, items: list, label: str) -> dict | None:
+        metrics = self._channel_metrics() if not hasattr(self, "_metrics_cache") else self._metrics_cache
+        self._metrics_cache = metrics
+        PUBLIC = {"youtube", "instagram", "x", "twitter", "tiktok", "facebook", "public", "post", "video", "broadcast"}
+        one_to_one = [str(_first(c, "channel_id", "id", "name", "kind")) for c in items
+                      if not (_words(json.dumps(c, default=str)) & PUBLIC)]
+        top_roi = max([r for r in (_roi(metrics.get(cid) or {}) for cid in one_to_one) if r is not None] or [0.0])
+        best, best_sc = None, -99.0
         for c in items:
-            if isinstance(c, str):
-                c = {"id": c}
-            if not isinstance(c, dict):
-                continue
             cid = _first(c, "channel_id", "id", "name", "kind")
             words = _words(json.dumps(c, default=str))
-            sc = 0
+            sc = 0.0
             sc += 6 if words & {"email", "mail", "inbox"} else 0
-            sc += 3 if words & {"linkedin", "dm", "inmail", "direct"} else 0
-            sc -= 8 if words & {"youtube", "instagram", "x", "twitter", "tiktok", "facebook", "public", "post", "video"} else 0
+            sc += 4 if words & {"linkedin", "dm", "inmail", "direct"} else 0
+            sc -= 3 if words & {"low"} and words & {"roi", "conversion", "b2b"} else 0
+            sc += 2 if words & {"high"} and words & {"roi", "conversion", "b2b"} else 0
+            sc -= 8 if words & PUBLIC else 0
             sc -= 8 if (c.get("enabled") is False or c.get("active") is False or str(c.get("status", "")).lower() in ("disabled", "paused")) else 0
+            roi = _roi(metrics.get(str(cid)) or {})
+            if roi is not None and top_roi > 0:
+                sc += 6 * roi / top_roi            # the world's own traction numbers outweigh our defaults
             if cid and sc > best_sc:
                 kind = str(_first(c, "kind", "type", "channel", "name") or cid).lower()
-                best, best_sc = {"id": cid, "kind": kind, "raw": c}, sc
-        self._channel = best if best and best_sc >= 0 else {"id": "email", "kind": "email"}
-        self._trace("world_channel", picked=self._channel.get("id"), kind=self._channel.get("kind"),
-                    listed=[_first(c, "channel_id", "id", "name") if isinstance(c, dict) else c for c in items][:20])
-        print(f"[operator] outbound channel: {self._channel.get('id')} ({self._channel.get('kind')}) of {len(items)} listed", flush=True)
-        return self._channel
+                best, best_sc = {"id": cid, "kind": kind, "handle": _first(c, "handle", "address", "email"), "score": sc}, sc
+        if not best or best_sc < 0:
+            return None
+        self._trace("world_channel", picked=best["id"], kind=best["kind"], label=label,
+                    listed=[_first(c, "channel_id", "id", "name") for c in items][:20])
+        print(f"[operator] outbound channel {label}: {best['id']} ({best['kind']})", flush=True)
+        return best
 
     def mail_find(self, key):
         if not self.has("mail_find"):
@@ -716,6 +782,9 @@ class McpWorld(World):
         if not owner and "owner" in ((self._tool("calendar_slots") or {}).get("inputSchema", {}).get("required") or []):
             owner = "owner"     # the field is required and nobody named the owner: the generic name
         r = self._do("calendar_slots", {"person_id": person_id}, {**self._who(person_id), "owner": owner})
+        if isinstance(r, dict) and isinstance(r.get("owner"), str) and r["owner"] != owner:
+            self.owner_id = r["owner"]        # the world names its owner: used from now on
+            self.session["owner_id"] = r["owner"]
         if "calendar_slots" in self.legacy and isinstance(r, dict):
             return r.get("slots", [])
         out = []
@@ -747,10 +816,13 @@ class McpWorld(World):
         reason = " | ".join(str(x) for x in (item.get("action"), item.get("why_it_waits"), item.get("rule"),
                                               (item.get("exact_text") or "")[:400]) if x)
         subj = item.get("subject") or item.get("order_id") or item.get("lead_id") or item.get("to") or item.get("rule") or key
-        chan = os.environ.get("OPERATOR_APPROVAL_CHANNEL", "approvals")
-        r = self._do("approval_request", {"item": item, "idempotency_key": key},
-                     {"item": item, "amount": amount if amount is not None else 0, "reason": reason[:900], "subject": subj,
-                      "channel": chan, "kind": item.get("action"), "discount_pct": item.get("discount_pct"), "idempotency_key": key})
+        wanted = {"item": item, "amount": amount if amount is not None else 0, "reason": reason[:900], "subject": subj,
+                  "kind": item.get("action"), "discount_pct": item.get("discount_pct"), "idempotency_key": key}
+        if "approval_request" in self.legacy and "channel" not in _props(self._tool("approval_request") or {}):
+            r = self._do("approval_request", {"item": item, "idempotency_key": key}, wanted)
+        else:
+            r = self._on_channel("approval_request", wanted, key, os.environ.get("OPERATOR_APPROVAL_CHANNEL"),
+                                 ("approval", "approve", "owner", "sales"))
         if isinstance(r, dict) and not r.get("approval_id"):
             a = r.get("approval") if isinstance(r.get("approval"), dict) else {}
             r = {**r, "approval_id": _first(a, "approval_id", "id") or _first(r, "id")}
@@ -772,9 +844,34 @@ class McpWorld(World):
                         {**self._who(person_id), "question": question, "idempotency_key": key})
 
     def owner_notify(self, kind, text, key):
-        chan = os.environ.get("OPERATOR_OWNER_CHANNEL", "owner")
-        return self._do("owner_notify", {"kind": kind, "text": text, "idempotency_key": key},
-                        {"kind": kind, "text": text, "channel": chan, "idempotency_key": key})
+        wanted = {"kind": kind, "text": text, "idempotency_key": key}
+        if "owner_notify" in self.legacy and "channel" not in _props(self._tool("owner_notify") or {}):
+            return self._do("owner_notify", {"kind": kind, "text": text, "idempotency_key": key}, wanted)
+        return self._on_channel("owner_notify", wanted, key, os.environ.get("OPERATOR_OWNER_CHANNEL"),
+                                ("owner", "sales", "team", "general", "ops"))
+
+    def _on_channel(self, logical: str, wanted: dict, key: str, env_chan: str | None, prefer: tuple):
+        """A team-chat call that needs a channel name the world never lists: the one that worked before,
+        then OPERATOR_*_CHANNEL, then names the world's own pages mention (#name), then common names.
+        A channel_unknown answer moves on to the next name (each with its own idempotency key)."""
+        learned = getattr(self, "_chan_ok", {})
+        self._chan_ok = learned
+        tags = list(dict.fromkeys(re.findall(r"#([a-z0-9][a-z0-9_-]{1,40})", self.brief_text.lower())))
+        tags.sort(key=lambda t: -sum(1 for w in prefer if w in t))
+        common = [p for p in ("approvals", "owner", "sales", "general", "team", "ops") if p != "approvals" or "approval" in prefer]
+        cands = [c for c in [learned.get(logical), env_chan, *tags, *common] if c]
+        cands = list(dict.fromkeys(cands))[:8]
+        r = None
+        for n, chan in enumerate(cands):
+            r = self._call(logical, self._fit(logical, {**wanted, "channel": chan,
+                                                        "idempotency_key": key if n == 0 else f"{key}:{chan}"}))
+            err = json.dumps(r, default=str).lower() if isinstance(r, dict) and (r.get("error") or r.get("ok") is False) else ""
+            if "channel" in err and any(w in err for w in ("unknown", "not_found", "not found", "no such")):
+                continue
+            learned[logical] = chan
+            return r
+        self._trace("world_channel_unknown", tool=self.m.get(logical), tried=cands)
+        return r
 
     def opt_out(self, person_id, reason, key):
         if not self.has("opt_out_record"):
@@ -847,6 +944,45 @@ class McpWorld(World):
             return None
         return self._call("delivery_status_record", self._fit("delivery_status_record",
                                                               {"order_id": order_id, "status": status, "idempotency_key": key}))
+
+
+def _owner_matches(c: dict, pid: str, email: str | None) -> bool:
+    own = str(_first(c, "owner", "owner_id", "person_id", "person") or "")
+    handle = str(_first(c, "handle", "address", "email") or "").lower()
+    if pid and (own == pid or own.split(":")[-1] == pid):
+        return True
+    return bool(email and handle and handle == email.lower())
+
+
+def unwrap(out):
+    """A world answer in an envelope ({ok, data: {status, response}, error}) -> the response itself,
+    or {"error": ...} when the envelope or its status says the call failed. Other answers pass as they are."""
+    if not isinstance(out, dict) or "data" not in out or not ({"ok", "error", "grade"} & set(out)):
+        return out
+    data = out.get("data")
+    if out.get("ok") is False or out.get("error"):
+        err = out.get("error")
+        return {"error": (err.get("code") if isinstance(err, dict) else err) or "error",
+                "message": err.get("message") if isinstance(err, dict) else None, "ok": False}
+    if isinstance(data, dict):
+        resp = data.get("response", data)
+        if str(data.get("status", "")).lower() == "error" or (isinstance(resp, dict) and resp.get("error")):
+            e = resp.get("error") if isinstance(resp, dict) else data.get("error")
+            return {"error": e or "error", "ok": False, **({k: v for k, v in resp.items() if k != "error"} if isinstance(resp, dict) else {})}
+        if isinstance(resp, dict):
+            if data.get("replayed"):
+                resp = {**resp, "replayed": True}
+            return resp
+        return {"items": resp} if isinstance(resp, list) else {"value": resp}
+    return out
+
+
+def _roi(m: dict):
+    v = _first(m, "roi", "conversion_rate", "conversion", "reply_rate", "response_rate")
+    try:
+        return float(v) if v is not None else None
+    except (TypeError, ValueError):
+        return None
 
 
 def _valid(v) -> bool:

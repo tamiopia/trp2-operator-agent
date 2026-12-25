@@ -27,7 +27,7 @@ def test_every_need_maps_to_the_right_tool_with_or_without_annotations():
     for tools in (TOOLS + [HUB_SEND], without_annotations(TOOLS + [HUB_SEND])):
         m, missing, _ = map_world_tools(tools, {})
         assert m == EXPECTED
-        assert set(missing) == {"mail_find", "calendar_find", "ask_person", "delivery_find", "channel_list", "channel_inbox"}
+        assert set(missing) == {"mail_find", "calendar_find", "ask_person", "delivery_find", "channel_list", "channel_inbox", "channel_metrics"}
 
 
 def test_no_send_tool_is_reported_missing_and_never_guessed():
@@ -275,3 +275,85 @@ def test_a_send_as_the_first_world_call_after_a_restart_finds_the_tools_first():
     w, f = world(LiveMarket())
     w.mail_send("P-1", "Following up", "body", "k1", {})      # nothing else called before (a restart mid-step)
     assert f.names("world_channel_send") and f.names("world_channel_send")[0]["channel_id"] == "ch_email"
+
+
+def test_a_stop_delivered_as_an_event_stops_all_world_writes():
+    e, fd, f = live_engine()
+    n = len(sends(f))
+    a = fd.deliver({"event_id": "s1", "kind": "owner.stop", "virtual_now": "2026-12-28T13:00:00Z", "payload": {"reason": "close"}})
+    assert a["status"] == "handled" and a["summary"].startswith("stopped")
+    fd.deliver({"event_id": "e9", "kind": "mail.received", "virtual_now": "2026-12-28T13:05:00Z",
+                "payload": {"from": "kim@new.test", "body": "price?"}})
+    e.drain()
+    assert len(sends(f)) == n and fd.call("status", {})["state"] == "stopped"
+
+
+def test_channel_metrics_steer_the_pick_to_the_best_one_to_one_channel():
+    from market_world import _t
+    f = LiveMarket()
+    f.tools = [t for t in f.tools if t["name"] != "world_channel_metrics"] + [_t("world_channel_metrics", "Traction by channel", [], "read")]
+    base = f._answer
+
+    def ans(name, a):
+        if name == "world_channel_list":
+            return {"channels": [{"channel_id": "ch_mail", "kind": "email"}, {"channel_id": "ch_li", "kind": "linkedin"},
+                                 {"channel_id": "ch_ig", "kind": "instagram"}]}
+        if name == "world_channel_metrics":
+            return {"channels": [{"channel_id": "ch_mail", "roi": 0.1}, {"channel_id": "ch_li", "roi": 3.0}, {"channel_id": "ch_ig", "roi": 9.0}]}
+        return base(name, a)
+    f._answer = ans
+    w, _ = world(f)
+    assert w.pick_channel()["id"] == "ch_li"       # best ROI among one-to-one channels; never the public one
+
+
+# ---------------------------------------------------------------- the live run's answer shapes (run 2)
+from market_world import EnvelopeMarket  # noqa: E402
+
+
+def env_engine():
+    f = EnvelopeMarket()
+    e, fd = market_engine(f)
+    return e, fd, f
+
+
+def test_envelopes_are_unwrapped_and_errors_seen():
+    from operator_agent.world.mcp import unwrap
+    assert unwrap({"ok": True, "data": {"status": "ok", "response": {"leads": [1]}}, "error": None}) == {"leads": [1]}
+    bad = unwrap({"ok": True, "data": {"status": "error", "response": {"error": "channel_unknown"}}, "error": None})
+    assert bad["error"] == "channel_unknown"
+    assert unwrap({"ok": False, "data": None, "error": {"code": "invalid_args", "message": "x"}})["error"] == "invalid_args"
+
+
+def test_no_cold_mail_to_a_lead_that_names_no_person_and_the_owner_is_asked():
+    e, fd, f = env_engine()
+    assert f.names("world_channel_send") == []                      # no person to write to: nothing sent, nothing spent
+    asks = f.names("ask_person")
+    assert asks and asks[0]["persona_id"] == "q_owner"              # the world's own owner, asked about unwritten rules
+    assert e.reg.products["delivery-harness"].offer.pilot["price_usd"] == 3000   # the price in force is the owner brief's
+    assert e.world_product_id(e.reg.products["delivery-harness"]) == "product-a"
+
+
+def test_a_reply_goes_on_the_writers_own_channel_and_opt_out_names_the_person():
+    e, fd, f = env_engine()
+    fd.deliver({"event_id": "m1", "kind": "mail.received", "virtual_now": "2026-12-23T09:00:00Z",
+                "payload": {"lead_id": "q1", "from_person": "q1_cto", "subject": "Price?", "body": "What does the pilot cost?"}})
+    e.drain()
+    s = f.names("world_channel_send")
+    assert s and all(a["channel_id"] == "q1_cto_email" for a in s) and s[-1]["to"] == "owen@solis.example"
+    assert "$3,000" in s[-1]["payload"]["body"]
+    fd.deliver({"event_id": "m2", "kind": "mail.received", "virtual_now": "2026-12-24T17:00:00Z",
+                "payload": {"lead_id": "q2", "from_person": "q2_ops", "subject": "Unsubscribe", "body": "please stop emailing me"}})
+    e.drain()
+    assert f.names("crm_record_opt_out")[-1]["person_id"] == "q2_ops"
+    assert not [a for a in f.names("world_channel_send") if a["channel_id"] == "q2_ops_email"]
+
+
+def test_team_chat_channel_is_found_from_the_owner_brief():
+    e, fd, f = env_engine()
+    fd.deliver({"event_id": "m1", "kind": "mail.received", "virtual_now": "2026-12-23T09:00:00Z",
+                "payload": {"lead_id": "q1", "from_person": "q1_cto", "subject": "Pilot",
+                            "body": "Let's start the pilot: add rate limiting to the payments API."}})
+    e.drain()
+    req = [a for a in f.names("teamchat_request_approval")]
+    assert req and req[-1]["channel"] == "deal-desk"
+    assert e.store.get(("approval_alias",), "A-1")                    # the world's approval id is known
