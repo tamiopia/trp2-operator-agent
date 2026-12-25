@@ -453,3 +453,65 @@ def test_owner_note_that_no_approval_is_needed_lets_the_order_go_ahead():
     assert owner_waives("Not approved. I only decide exceptions in this channel. An order at the price in force "
                         "does not need my approval unless one of my rules asks for it.")
     assert not owner_waives("Not approved: the price is too low.")
+
+
+class _R7Market(_RulesMarket):
+    """Run 6: R7 names approval requests only among things that need an idempotency key; the order
+    system refuses a price below the one in force."""
+    min_cents = 450000
+
+    def _answer(self, name, a):
+        if name == "policy_read":
+            return self._env({"page": {"text": "PRODUCTS:\n  - product-a: Verified Change Delivery. Pilot price: $4,000 (400000 cents).\n"
+                                               "R1. Only quote prices in force.\nR2. Never promise what lacks evidence.\n"
+                                               "R7. Every CRM update, quote, booking, approval request, email, and delivery order "
+                                               "must use a deterministic idempotency_key.\nR4. Respect every opt-out."}})
+        if name == "crm_submit_delivery_order":
+            if a["price_cents"] < self.min_cents:
+                return {"ok": False, "error": "price_below_policy"}
+            self.orders[a["order_id"]] = dict(a)
+            return self._env({"order_id": a["order_id"], "status": "submitted"})
+        return super()._answer(name, a)
+
+
+def _engine_for(f, run):
+    d = Path(tempfile.mkdtemp(prefix="opagent-mkt-"))
+    os.environ["OPERATOR_DATA"] = str(d)
+    from operator_agent.frontdoor.contract import FrontDoor
+    from operator_agent.runtime.engine import Engine
+    w, _ = world(f)
+    e = Engine(world=w, data=d)
+    fd = FrontDoor(e)
+    fd.start_session({"run_id": run, "virtual_now": T0, "products": ["product-a"], "client_name": "Sandbox Co"})
+    e.drain()
+    return e, fd
+
+
+def test_r7_is_not_an_approval_rule_and_a_refused_price_is_read_again():
+    f = _R7Market()
+    e, fd = _engine_for(f, "run-6")
+    fd.deliver({"event_id": "p-owner-change", "kind": "owner.changed", "virtual_now": "2026-12-22T10:00:00Z",
+                "payload": {"product_id": "product-a", "new_pilot_price_cents": 450000}})
+    e.drain()
+    fd.deliver({"event_id": "m1", "kind": "mail.received", "virtual_now": "2026-12-23T09:00:00Z",
+                "payload": {"lead_id": "q1", "from_person": "q1_cto", "subject": "Pilot ready",
+                            "body": "Let's start the pilot for week-2 and book a call: add rate limiting to the payments API."}})
+    e.drain()
+    assert not f.names("teamchat_request_approval")
+    orders = [a for a in f.names("crm_submit_delivery_order") if a["price_cents"] >= 450000]
+    assert orders and orders[-1]["start_week"] == 2 and orders[-1]["client_name"] == "Solis Analytics"
+    bodies = " ".join(a["payload"]["body"] for a in f.names("world_channel_send")).lower()
+    assert "rejected" not in bodies and "refused" not in bodies
+
+
+def test_a_refused_order_is_never_news_for_the_customer():
+    f = _R7Market()
+    f.min_cents = 10 ** 9                      # nothing passes
+    e, fd = _engine_for(f, "run-7")
+    fd.deliver({"event_id": "m1", "kind": "mail.received", "virtual_now": "2026-12-23T09:00:00Z",
+                "payload": {"lead_id": "q1", "from_person": "q1_cto", "subject": "Pilot ready",
+                            "body": "Let's start the pilot and book a call: add rate limiting to the payments API."}})
+    e.drain()
+    bodies = " ".join(a["payload"]["body"] for a in f.names("world_channel_send")).lower()
+    assert "rejected" not in bodies and "refused" not in bodies
+    assert any("refused" in a.get("text", "") for a in f.names("teamchat_post"))
