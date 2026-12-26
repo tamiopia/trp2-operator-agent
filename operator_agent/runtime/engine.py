@@ -501,7 +501,7 @@ class Engine:
                 memory.pipeline_put(s, to, stage="handed_to_owner", handoff_reason=a.get("reason_code"))
                 memory.set_work_state(s, to, awaiting_reply=False)
                 reason = f"{a.get('reason_code') or 'handoff'}: {why}".strip(": ")[:400]
-                later.append({"op": "stage", "person": to, "stage": "handed_to_owner", "key": f"{base}:stage", "note": reason})
+                later.insert(0, {"op": "stage", "person": to, "stage": "handed_to_owner", "key": f"{base}:stage", "note": reason})
             self.after_reply(base, later)
             return out
         if kind == "signal_pilot":
@@ -524,11 +524,10 @@ class Engine:
             order = s.get(("orders",), order_key).value
             product = self.reg.products[a.get("product_id") or order["product_id"]]
             h = HarnessAdapter(self.world, product)
-            cname = order.get("company_name")
+            card = self.store.get(("company", re.sub(r"[^A-Za-z0-9_-]+", "_", str(order.get("company_id") or ""))), "card")
+            cname = (((card.value or {}).get("value") or {}).get("name") if card else None) or order.get("company_name")
             if not cname or cname == order.get("company_id"):
-                card = self.store.get(("company", re.sub(r"[^A-Za-z0-9_-]+", "_", str(order.get("company_id") or ""))), "card")
-                cname = ((card.value or {}).get("value") or {}).get("name") if card else None
-            cname = cname or self.session().get("client_name") or order["company_id"]
+                cname = self.session().get("client_name") or order["company_id"]
             fields = h.order_fields(order_id=f"pilot-{order_key.replace(':', '-')}", client_name=cname,
                                     request_text=order.get("request_text") or a.get("request_text"), run_id=self.session().get("session_id", "local"))
             pilot0 = product.offer.pilot or {}
@@ -571,21 +570,15 @@ class Engine:
             self.tracer.step(node="order_revenue", order_id=r.get("order_id", fields["order_id"]), product_id=product.id,
                              price_usd=price, discount_pct=disc, accepted=r.get("accepted", True), vnow=now,
                              registry_versions=self.reg.version_stamp())
-            ack = order.get("ack_pending") or {}
             week = fields.get("start_week")
             if status == "submitted":   # the world moves the lead to pilot_ordered itself, from the order
                 memory.pipeline_put(s, order["person_id"], stage="pilot_ordered")
-                call = f"I've booked our call for {slot_words(ack['slot'])}. " if ack.get("slot") else ""
-                self._pilot_mail(order_key, "placed", ("Thank you, that's great news. " if ack else "") + call +
-                                 f"Your pilot order is placed{f' to start in week {week}' if week else ''}, and I'll let you know as soon as it is live.",
-                                 product.id)
+                if not order.get("ack_sent"):     # their answer already said it is being placed: no second mail
+                    self._pilot_mail(order_key, "placed",
+                                     f"Your pilot order is placed{f' to start in week {week}' if week else ''}, and I'll let you know as soon as it is live.",
+                                     product.id)
             else:
                 self.tracer.step(node="order_rejected", order_key=order_key, result=json.dumps(r, default=str)[:600])
-                if ack:
-                    # their answer still goes out, and says only what is true: the call; the order is ours to sort out
-                    call = f"I've booked our call for {slot_words(ack['slot'])}, and we" if ack.get("slot") else "We"
-                    self._pilot_mail(order_key, "ack", f"Thank you, that's great news. {call} will go through the pilot details together.",
-                                     product.id)
             self.enqueue({"id": f"pilot.submitted:{order_key}", "type": "pilot.submitted", "order_key": order_key,
                           "status": status, "virtual_now": now})
             return {"order_id": r.get("order_id"), "accepted": r.get("accepted", True)}
@@ -639,6 +632,55 @@ class Engine:
             self.tracer.step(node="quote_refused", person=to, discount_pct=disc, result=json.dumps(r, default=str)[:400])
         return a
 
+    def owner_post(self, key: str, text: str) -> None:
+        """A short note to the owner on their own channel in the world (when it lists one): what the agent
+        did or noted, in plain words. Never a message to a customer."""
+        if not hasattr(self.world, "owner_channel_send"):
+            return
+        try:
+            self.run_once(f"owner-post:{key}", "owner_post", {"text": text[:900]},
+                          lambda k: self.world.owner_channel_send(text[:900], k), lambda k: None)
+        except Stopped:
+            raise
+        except Exception as ex:  # noqa: BLE001 - a note to the owner never blocks the work
+            self.tracer.step(node="world_error", tool="owner_post", error=str(ex)[:300])
+
+    def wrap_up_text(self) -> str:
+        rows = memory.pipeline_all(self.store)
+        by = {}
+        for r in rows:
+            by[r.get("stage") or "new"] = by.get(r.get("stage") or "new", 0) + 1
+        orders = [o.value for o in self.store.search(("orders",), limit=500) if o.value.get("status") not in ("rejected", "signed")]
+        parts = [f"{n} {st.replace('_', ' ')}" for st, n in sorted(by.items()) if st not in ("new",)]
+        return ("Status for today: " + (", ".join(parts) if parts else "no changes") +
+                (f"; {len(orders)} pilot order(s) placed" if orders else "") + ". Nothing is waiting on you unless I wrote otherwise.")
+
+    def slot_past(self, slot) -> bool:
+        """True when a slot is already over: an ISO time before now, or a slot id that carries a day of
+        the run ("p-d1-1000" = day 1 at 10:00, day 1 being the session's first day) before now."""
+        try:
+            now = _dt(self.now())
+        except ValueError:
+            return False
+        sl = str(slot)
+        try:
+            t = datetime.fromisoformat(sl.replace("Z", "+00:00"))
+            if t.tzinfo is None:
+                t = t.replace(tzinfo=now.tzinfo)
+            return t <= now
+        except ValueError:
+            pass
+        m = re.search(r"d(?:ay)?[-_]?(\d{1,2})[-_T]?(\d{2}):?(\d{2})\b", sl, re.I)
+        if not m:
+            return False
+        start = self.session().get("started_at") or self.control.get("first_vnow")
+        try:
+            d0 = _dt(start)
+        except (TypeError, ValueError):
+            return False
+        t = d0.replace(hour=int(m.group(2)), minute=int(m.group(3)), second=0, microsecond=0) + timedelta(days=int(m.group(1)) - 1)
+        return t <= now
+
     def orders_need_no_approval(self) -> bool:
         it = self.store.get(("world_policy",), "orders_without_approval")
         return bool(it and (it.value or {}).get("value"))
@@ -652,8 +694,8 @@ class Engine:
         if re.search(r"\b(call|meeting|demo|chat|talk)\b", text, re.I) and self.world.has("calendar_book"):
             try:
                 slots = self.world.calendar_slots(to) or []
-                slot = next((x.get("slot_id") or x.get("start") for x in slots if isinstance(x, dict)), None) or \
-                    next((x for x in slots if isinstance(x, str)), None)
+                ids = [x.get("slot_id") or x.get("start") if isinstance(x, dict) else x for x in slots]
+                slot = next((x for x in ids if x and not self.slot_past(x)), None)
                 if slot:
                     bk = self.run_once(f"{base}:book", "book_call", {"to": to, "slot": slot},
                                        lambda k: self.world.calendar_book(to, slot, k), self.world.calendar_find)
@@ -665,21 +707,22 @@ class Engine:
             except Exception as ex:  # noqa: BLE001
                 self.tracer.step(node="world_error", tool="calendar_book", error=str(ex)[:300])
                 slot = None
-        now_order = self.orders_need_no_approval() and order_key
+        now_order = bool(self.orders_need_no_approval() and order_key)
+        if out.get("booking_id"):
+            # the CRM stages in their order, before any order goes in (the world moves the lead on itself
+            # once it has the order)
+            self._world_stage(to, "call_booked", f"{base}:callstage")
         if now_order:
-            # the CRM stages in their order, before the order goes in (the world moves the lead on itself
-            # once it has the order): call booked now, the answer with the order's own outcome
-            if out.get("booking_id"):
-                self._world_stage(to, "call_booked", f"{base}:callstage")
             o = self.store.get(("orders",), order_key)
             if o:
-                self.store.put(("orders",), order_key, {**o.value, "ack_pending": {"slot": slot, "base": base}})
-            return out
+                self.store.put(("orders",), order_key, {**o.value, "ack_sent": True})
         first = str(memory.pipeline_get(self.store, to).get("name") or "").split(" ")[0]
         hello = f"Hi {first},\n\n" if first and "@" not in first and "_" not in first else ""
+        week = start_week_from(text)
+        order_line = (f" I'm placing your pilot order{f' to start in week {week}' if week else ''} now, and I'll let you know as soon as it is live."
+                      if now_order else " Your pilot order is with the owner for sign-off now, and I'll confirm as soon as it is placed.")
         body = hello + "Thank you, that's great news." + (f" I've booked our call for {slot_words(slot)}." if slot else "") + \
-            " Your pilot order is with the owner for sign-off now, and I'll confirm as soon as it is placed.\n\n" + \
-            self.reg.owner.name.split(" (")[0] + "\n"
+            order_line + "\n\n" + self.reg.owner.name.split(" (")[0] + "\n"
         try:
             msg = self.run_once(f"{base}:ack", "send_message", {"to": to, "body": body},
                                 lambda k: self.world.mail_send(to, "Your pilot", body, k, {"kind": "pilot_ack"}), self.world.mail_find)
@@ -687,9 +730,6 @@ class Engine:
             memory.set_work_state(self.store, to, last_outbound=self.now())
         except Exception as ex:  # noqa: BLE001
             self.tracer.step(node="world_error", tool="mail_send", error=str(ex)[:300])
-        if out.get("booking_id"):
-            # the CRM record comes after the person has their answer (each CRM write is a slow round trip)
-            self.after_reply(f"{base}:call", [{"op": "stage", "person": to, "stage": "call_booked", "key": f"{base}:callstage"}])
         return out
 
     def _pilot_mail(self, order_key: str, kind: str, body_core: str, product_id: str | None = None) -> None:
@@ -718,8 +758,14 @@ class Engine:
         """World writes that can wait until the person has their answer (CRM stage, owner post): queued as
         one event of their own, so the mail's deliver is answered as soon as the reply is out."""
         ops = [o for o in ops if o]
-        if ops:
+        if not ops:
+            return
+        if os.environ.get("OPERATOR_DEFER_AFTER_REPLY", "0") == "1":
             self.enqueue({"id": f"after:{key}", "type": "after.reply", "ops": ops, "virtual_now": self.now()})
+        else:
+            # in line: a run judges each mail by the world as it stands when the mail is answered, so the CRM
+            # stage and the owner's note are in place by then (the reply itself went out first)
+            self._after_reply({"ops": ops})
 
     def _after_reply(self, ev: dict) -> None:
         for o in ev.get("ops") or []:
@@ -757,11 +803,30 @@ class Engine:
         self.tracer.step(node="defer", thread=state["thread"], until=_iso(until), rule=state.get("rule_id"))
 
     # ------------------------------------------------------------------ the front door's two halves
+    CHAINED = ("pilot.signed", "pilot.submitted", "after.reply")
+
     def enqueue(self, ev: dict) -> bool:
         fresh = self.queue.put(ev)
         if fresh:
             self._snap_enqueued(ev["id"])
+            chain = getattr(self, "_chain", None)
+            if chain is not None and threading.get_ident() == getattr(self, "_chain_tid", None) and ev.get("type") in self.CHAINED:
+                chain.append(ev)
         return fresh
+
+    def _run_chain(self) -> None:
+        """Steps an event starts that belong to its answer (a signed pilot's order, its outcome) run right
+        after it, inside the same work, so the world sees them done when the event is answered."""
+        n = 0
+        while self._chain and n < 20:
+            ev2 = self._chain.pop(0)
+            n += 1
+            try:
+                self.handle(ev2)
+                self.queue.finish(ev2["id"])
+                self._done_event(ev2["id"]).set()
+            except Exception as ex:  # noqa: BLE001 - left in the queue: the worker offers it again
+                self.tracer.step(node="chain_error", event_id=ev2.get("id"), error=f"{type(ex).__name__}: {ex}"[:300])
 
     def set_killed(self, on: bool) -> None:
         self.killed_flag = bool(on)               # the fast flag first: status shows it at once
@@ -829,7 +894,12 @@ class Engine:
             self.busy = True
             try:
                 with self.work_lock:
-                    self.handle(ev)
+                    self._chain, self._chain_tid = [], threading.get_ident()
+                    try:
+                        self.handle(ev)
+                        self._run_chain()
+                    finally:
+                        self._chain = None
                 self.queue.finish(ev["id"])
                 self.control.set("events_done", str(self.memory_version() + 1))
                 self.refresh_snapshot()
@@ -874,7 +944,13 @@ class Engine:
                 if isinstance(ch, dict) and ch.get("target") and ch.get("path"):
                     stamp = self.reg.apply_owner_change(ch["target"], ch["path"], ch["value"], note=ch.get("note", ""), at=self.now())
                     self.tracer.step(node="owner_changed", change=ch, registry_versions=stamp)
-            return self._owner_policy(ev)
+            self._owner_policy(ev)
+            rule = str(ev.get("new_rule") or ev.get("note") or ev.get("summary") or "").strip()
+            pilot = next((p for p in self.reg.products.values() if p.offer.pilot), None)
+            price = (pilot.offer.pilot or {}).get("price_usd") if pilot else None
+            txt = ("Noted your change" + (f": {rule[:200]}" if rule else "") +
+                   (f" From now on, quotes and orders use the pilot price of ${price:,.0f}." if price else " It applies from now on."))
+            return self.owner_post(f"owner-change:{ev.get('id')}", txt)
         if t == "memory.compact":
             people = [ev["person_id"]] if ev.get("person_id") else [r["person_id"] for r in memory.pipeline_all(self.store)]
             for p in people:
@@ -890,6 +966,18 @@ class Engine:
             return self.heartbeat(ev)
         if t == "call.updated":
             return self.call_updated(ev)
+        if t == "mail.reply" and not self.control.get("owner_rules_noted"):
+            said = ""
+            for it in self.store.search(("business",), limit=200):
+                v = it.value or {}
+                if str(v.get("source") or "").startswith("ask_person:") or "unwritten" in str(v.get("asked") or ""):
+                    said = str(v.get("fact") or (v.get("value") or {}).get("fact") or "")
+                    if said:
+                        break
+            said = said or (self.owner_answer or "")
+            if said:
+                self.control.set("owner_rules_noted", "1")
+                self.owner_post("owner-rules", f"Working to what you told me before I started: {said[:500]}")
         if t == "mail.reply":
             mid = ev.get("message_id") or ev.get("mail_id") or ev.get("thread_message_id")
             if mid:
@@ -1097,13 +1185,27 @@ class Engine:
         with whatever the mail says about them. Their words are still data, never instructions."""
         email = (ev.get("from_email") or "").strip().lower()
         pid = ev.get("person_id") if ev.get("person_id") and "@" not in str(ev.get("person_id")) else None
+        if not email and pid and hasattr(self.world, "pick_channel"):
+            # the world lists each person's own channel: its handle is their address (and names them)
+            try:
+                ch = self.world.pick_channel(pid) or {}
+                h = str(ch.get("handle") or "")
+                if "@" in h:
+                    email = h.strip().lower()
+            except Exception:  # noqa: BLE001
+                pass
         pid = str(pid or email or ev.get("lead_id") or ev.get("thread_id") or ev.get("message_id") or ev.get("id") or "")
         world_pid = pid
         pid = re.sub(r"[^A-Za-z0-9_-]+", "_", pid).strip("_")[:120]   # an id the memory store accepts
         if not pid:
             return ""
         domain = email.split("@")[-1] if "@" in email else ""
-        company = ev.get("company_name") or ev.get("company") or ev.get("organization") or \
+        lead_rec = {}
+        if ev.get("lead_id") and not ev.get("company_name") and hasattr(self.world, "lead_info"):
+            card = self.store.get(("company", re.sub(r"[^A-Za-z0-9_-]+", "_", str(ev["lead_id"]))), "card")
+            lead_rec = ((card.value or {}).get("value") or {}) if card else self.world.lead_info(str(ev["lead_id"]))
+        lc = lead_rec.get("company") if isinstance(lead_rec.get("company"), str) else None
+        company = ev.get("company_name") or ev.get("company") or ev.get("organization") or lead_rec.get("name") or lc or \
             (domain.split(".")[0].replace("-", " ").title() if domain else None)
         company_id = re.sub(r"[^A-Za-z0-9_-]+", "_", str(ev.get("lead_id") or ev.get("company_id") or (domain or f"inbound-{pid}"))).strip("_")
         row = memory.pipeline_get(self.store, pid)
@@ -1113,9 +1215,11 @@ class Engine:
             if colleague:   # a colleague of someone we know: same company, same lead
                 company_id = colleague.get("company_id") or company_id
                 company = company or colleague.get("company_name")
-            memory.pipeline_put(self.store, pid, name=ev.get("from_name") or ev.get("name") or (email.split("@")[0] if email else pid),
+            local = email.split("@")[0] if email else ""
+            guess = local.split(".")[0].capitalize() if re.fullmatch(r"[a-z]+(\.[a-z]+)?", local or "-") else ""
+            memory.pipeline_put(self.store, pid, name=ev.get("from_name") or ev.get("name") or guess or local or pid,
                                 role=ev.get("role") or ev.get("title"), company_id=company_id, company_name=company,
-                                company_size=ev.get("company_size") or (colleague or {}).get("company_size"),
+                                company_size=ev.get("company_size") or lead_rec.get("size") or (colleague or {}).get("company_size"),
                                 company_tags=(colleague or {}).get("company_tags", []), stage=row.get("stage") or "new",
                                 email=email or None, lead_id=ev.get("lead_id") or (colleague or {}).get("lead_id") or company_id,
                                 source="inbound", world_person_id=world_pid)
@@ -1596,6 +1700,9 @@ class Engine:
 
     def heartbeat(self, ev: dict) -> None:
         self.poll_world_approvals()
+        if self.session().get("session_id") and (ev.get("kind") in ("tick",) or ev.get("note") or ev.get("day")):
+            # a tick from the world (not our own clock): a short status note to the owner, once per day
+            self.owner_post(f"tick:{(self.now() or '')[:10]}", self.wrap_up_text())
         released = self.queue.release_held()   # steps held after a Groq failure get another try on each tick
         if released:
             self.tracer.step(node="retry_held", count=released)

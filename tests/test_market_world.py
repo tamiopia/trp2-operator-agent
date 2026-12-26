@@ -399,8 +399,8 @@ def test_ready_prospect_books_steps_stage_and_approval_goes_to_owner_chat_in_cen
     assert req and req[-1]["channel"] in ("q_owner_slack", "#practice-approvals")
     assert req[-1]["amount"] == 400000
     assert not [a for a in req if a["channel"] == "brand_email"]          # a customer channel is never tried
-    body = f.names("world_channel_send")[0]["payload"]["body"]
-    assert "d1-1000" not in body and "day 1 at 10:00" in body
+    body = [a for a in f.names("world_channel_send") if a["channel_id"] == "q1_cto_email"][0]["payload"]["body"]
+    assert "d1-1000" not in body and "d3-1000" not in body and "day " in body
 
 
 def test_unsupported_ask_is_declined_and_handed_to_owner_with_a_reason():
@@ -526,7 +526,7 @@ def test_ready_prospect_gets_one_true_note_then_only_a_live_note():
                             "body": "Let's start the pilot for week-2 and book a call: add rate limiting to the payments API."}})
     e.drain()
     mails = [a["payload"]["body"] for a in f.names("world_channel_send") if a["channel_id"] == "q1_cto_email"]
-    assert len(mails) == 1 and "placed" in mails[0] and "week 2" in mails[0] and "day 1 at 10:00" in mails[0]
+    assert len(mails) == 1 and "placing your pilot order" in mails[0] and "week 2" in mails[0] and "day " in mails[0]
     assert "approv" not in mails[0].lower() and "sign-off" not in mails[0].lower()
     calls = [n for n, _ in f.calls]
     assert calls.index("crm_submit_delivery_order") > max(i for i, (n, a) in enumerate(f.calls)
