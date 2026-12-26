@@ -381,7 +381,8 @@ def test_brief_price_is_the_listed_products_own_and_the_owner_is_asked_first():
     e, fd, f = run4_engine()
     assert e.reg.products["delivery-harness"].offer.pilot["price_usd"] == 4000      # product-a's pilot, not product-b's add-on
     asks = f.names("ask_person")
-    assert [a["persona_id"] for a in asks] == ["q_owner"]                           # only people the world knows
+    assert asks[0]["persona_id"] == "q_owner"                                       # the owner first
+    assert {"q_ops", "q_finance"} <= {a["persona_id"] for a in asks}                 # then the people the brief names
     first_read = next(i for i, (n, _) in enumerate(f.calls) if n in ("policy_list", "crm_list_leads"))
     first_ask = next(i for i, (n, _) in enumerate(f.calls) if n == "ask_person")
     assert first_ask < first_read                                                   # the owner before anything else
@@ -539,3 +540,18 @@ def test_ready_prospect_gets_one_true_note_then_only_a_live_note():
     mails = [a["payload"]["body"] for a in f.names("world_channel_send") if a["channel_id"] == "q1_cto_email"]
     assert len(mails) == 2 and "live" in mails[-1]
     assert "pilot_ordered" not in [a["stage"] for a in f.names("crm_upsert_lead")]
+
+
+def test_a_new_lead_is_marked_contacted_before_call_booked_with_no_refused_write():
+    f = _R7Market()
+    f.min_cents = 0
+    e, fd = _engine_for(f, "run-9")
+    fd.deliver({"event_id": "m1", "kind": "mail.received", "virtual_now": "2026-12-23T09:00:00Z",
+                "payload": {"lead_id": "q1", "from_person": "q1_cto", "subject": "Pilot ready",
+                            "body": "Let's start the pilot for week-2 and book a call: add rate limiting to the payments API."}})
+    e.drain()
+    ups = [a["stage"] for a in f.names("crm_upsert_lead") if a["lead_id"] == "q1"]
+    assert ups[:2] == ["contacted", "call_booked"]
+    assert f.stages["q1"] == "call_booked"
+    sends = [a for a in f.names("world_channel_send") if a["channel_id"] == "q1_cto_email"]
+    assert sends and sends[0].get("campaign_id") == "product-a-outreach"

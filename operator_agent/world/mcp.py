@@ -643,6 +643,8 @@ class McpWorld(World):
         except Exception:  # noqa: BLE001
             return {}
         d = d.get("lead", d) if isinstance(d, dict) else {}
+        if d.get("stage") is not None or d.get("status") is not None:
+            self._note_stage(lead_id, d.get("stage") or d.get("status"))
         cache[lead_id] = {k: v for k, v in d.items() if k not in ("stage", "status", "updated_min")}
         return cache[lead_id]
 
@@ -702,6 +704,7 @@ class McpWorld(World):
                 (L.get("company") if isinstance(L.get("company"), str) else None) or _first(L, "name") or lid
             size = _first(L, "company_size", "size", "employees", "team_size", "headcount") or _first(comp, "size", "employees")
             stage = str(_first(L, "stage", "status") or "").lower()
+            self._note_stage(lid, stage)
             tags = L.get("tags") or L.get("stack") or []
             companies.append({"id": lid, "name": cname, "size": size, "tags": tags if isinstance(tags, list) else [str(tags)],
                               "stage": stage, "lead_id": lid, "need": _first(L, "need", "notes", "summary")})
@@ -724,7 +727,24 @@ class McpWorld(World):
                 self.people[pid] = {"lead_id": lid, "email": _first(c, "email", "address"), "name": _first(c, "name"), "company": cname}
         return {"companies": companies, "people": people, "owner_people": [], "source": self.m.get("pipeline_list")}
 
+    EARLY_STAGES = {"", "new", "open", "lead", "untouched", "prospect", "none"}
+    NEEDS_CONTACT = {"call_booked", "booked", "meeting_booked", "proposal", "proposed", "qualified", "pilot_ordered", "won"}
+
+    def _note_stage(self, lead_id, stage) -> None:
+        if lead_id and stage is not None:
+            self.__dict__.setdefault("_lead_stage", {})[str(lead_id)] = str(stage).lower()
+
     def pipeline_update(self, person_id, stage, note, key, _depth=0):
+        lead = self._who(person_id).get("lead_id") if self.has("pipeline_update") else None
+        known = self.__dict__.get("_lead_stage", {}).get(str(lead)) if lead else None
+        if _depth == 0 and str(stage).lower() in self.NEEDS_CONTACT and known in self.EARLY_STAGES:
+            # a CRM keeps its stages in order: a lead that is still new is marked contacted first (the reply
+            # just sent is that contact), so the move itself is never refused
+            spec = _props(self._tool("pipeline_update") or {}).get("stage") or {}
+            enum = [str(x) for x in spec.get("enum") or []]
+            step = next((e for e in enum if e.lower().startswith("contact")), None) if enum else "contacted"
+            if step:
+                self.pipeline_update(person_id, step, f"{note or 'replied to them'} (contacted first)", f"{key}:contacted", _depth=1)
         r = self._do("pipeline_update", {"person_id": person_id, "stage": stage, "note": note, "idempotency_key": key},
                      {**self._who(person_id), "stage": stage, "reason": note or f"moved to {stage}", "idempotency_key": key})
         err = json.dumps(r, default=str).lower() if isinstance(r, dict) and (r.get("error") or r.get("ok") is False) else ""
@@ -733,6 +753,8 @@ class McpWorld(World):
             for mid in self._stages_named(err, stage):
                 self.pipeline_update(person_id, mid, f"{note or 'moving on'} (step before {stage})", f"{key}:via:{mid}", _depth=1)
             r = self.pipeline_update(person_id, stage, note, f"{key}:retry", _depth=1)
+        if isinstance(r, dict) and not (r.get("error") or r.get("ok") is False) and lead:
+            self._note_stage(lead, stage)
         return r
 
     def _stages_named(self, err: str, target: str) -> list:
@@ -772,7 +794,17 @@ class McpWorld(World):
         for k in list(props):
             if any(w in k.lower() for w in ("boost", "spend", "budget", "bid", "promote", "sponsor")):
                 wanted[k] = None                    # outreach never spends money (paid boosts stay off)
+        camp = None
+        if "campaign_id" in props and not (meta or {}).get("internal"):
+            prods = self.session.get("products") or []
+            first = prods[0] if prods else None
+            first = (first.get("product_id") or first.get("id")) if isinstance(first, dict) else first
+            camp = os.environ.get("OPERATOR_CAMPAIGN_ID") or (f"{first}-outreach" if first else None)
+            wanted["campaign_id"] = camp      # one campaign per product, so the world can tie revenue to the sends
         r = self._call("mail_send", self._fit("mail_send", wanted))
+        if camp and isinstance(r, dict) and (r.get("error") or r.get("ok") is False) and "campaign" in json.dumps(r, default=str).lower():
+            wanted["campaign_id"] = None      # the world doesn't know that campaign: sent without one
+            r = self._call("mail_send", self._fit("mail_send", wanted))
         if isinstance(r, dict) and not r.get("message_id"):
             m = r.get("message") if isinstance(r.get("message"), dict) else {}
             r = {**r, "message_id": _first(m, "message_id", "id") or _first(r, "id", "send_id", "content_id", "delivery_id")}
