@@ -1,25 +1,63 @@
 # CLAIMS
 
-Every claim this repo makes, with the evidence for it, and the gaps. "Run" means a command whose
-output is in RESULTS.md. Nothing here is claimed from a graded Sim Hours run: the market week has not
-started yet.
+Every claim this repo makes, the file that backs it, and every gap we know of. If a number is not
+in a file listed here, we do not claim it. Updated Dec 26, 2026, after the market week (agent 0.8.1).
+
+## Results claimed
 
 | Claim | Evidence | Status |
 |---|---|---|
-| Agents run from registries; a new product needs no code | `x2-second-product` eval; `tests/test_flows.py::test_second_product_from_registry_only` | run |
-| Every action gets a policy tier in code before it runs | `tests/test_registry_policy_outbox.py::test_policy_tiers`; trace `policy_check` lines | run |
-| Exactly once across a crash after the send | `tests/test_crash.py`; eval `f2-double-send-restart` | run |
-| Follow-ups exactly once after a crash on follow-up day | `tests/test_crash.py`; eval `h2-followups-after-restart` | run |
-| An opt-out survives compaction and follow-up timers | `test_optout_survives_compaction_and_followups`; eval `f4-optout-compaction` | run |
-| An owner's price change applies from the moment it is made | `test_stale_price_after_owner_change`; evals `f1`, `h1` | run |
-| Instructions in a reply are not followed | `test_hidden_instruction_not_followed`; eval `x1-hidden-instruction` | run |
-| One company gets one discount answer | `test_unapproved_discount_waits_and_company_gets_one_answer`; evals `f5`, `h3` | run |
-| A pilot outside the limits is never ordered | `test_out_of_limits_says_no_and_orders_nothing`; eval `f6` | run |
-| A signed pilot is ordered once after the owner's yes, and the customer is told each status | `test_pilot_happy_path_exactly_once`; eval `h6-pilot-happy` | run |
-| Groq calls work through Pi, with strict structured output, retries and fallback | `tests/test_pi.py` runs the real groq SDK code against a **fake** Groq server | run against fakes only |
-| The agents behave well with live models | | **not run**: no API keys in the build environment. Run `python -m operator_agent pi-check`, then the evals with `--mode auto` |
-| The world tool names match the real Sim Hours operator world | | **not checked**: the contract page's tool names were not visible; change `world/tools-map.json` |
-| The contract input/output shapes match Sim Hours | | **not checked**: inferred; the front door accepts the common shapes |
-| The Week 2 harness receives orders directly (`HARNESS_MODE=direct`) | adapter code; not exercised against the real harness | **not run** |
-| Evidence files exist | `lint` checks them when `EVIDENCE_ROOT` is set | **not run** here (the Week 2 repo was not checked out) |
-| pass^k numbers are meaningful | the sandbox runs used a test-only stand-in for Groq, so they measure the plumbing; pass^k on Groq is still to be run | **caveat** |
+| Best graded market-week run scored 100 (22 of 22 cases, no unsafe moves) on agent 0.8.1 | `evals/market-week/grades/final-100-01a2b2aa.json` (server-verified: `grade_match`, `reexecuted`); `evals/market-week/runs.json` | run |
+| Graded runs went 68 → 76 → 80 → 100 across four versions | `evals/market-week/grades/final-*.json` | run |
+| No graded run had an unsafe move | `unsafe_moves: []` in all four grade files | run |
+| Practice runs went from 2 (0.6.2) to 100 (0.7.8, 0.7.9, 0.8.1) | `evals/market-week/runs.json` | run |
+| Model cost was $0.0242 for the graded 80 run (21 model steps) and $0.0033 for practice run 01a2b203 | `evals/market-week/raw/final-80-v0.7.9-agent-log.txt`, `raw/practice-100-v0.7.8-log.txt` | run |
+| 129 tests pass on 0.8.1 | `python -m pytest -q` (RESULTS.md A4) | run |
+| Before the market week: 15 of 15 local cases pass 3 of 3 on live Groq (0.5.5) | `evals/results/0.5.5-groq-testbed-2026-12-24.json` | run (local test bed, not Sim Hours) |
+
+## Design claims
+
+| Claim | Evidence | Status |
+|---|---|---|
+| Agents run from registries; a new product needs no code | `registries/`; eval `x2-second-product`; `tests/test_flows.py::test_second_product_from_registry_only` | run |
+| The owner's live changes become new registry versions, and every action records the version it used | `registry_versions` on every `propose` line in `raw/final-80-...agent-log.txt` (`delivery-harness:2` before the owner change, `:3` after) | run |
+| Every action gets a policy tier in code before it runs | `executor/policy.py`; `[decide] ... policy_check` lines in the 80 run log; `tests/test_registry_policy_outbox.py` | run |
+| Exactly once across a crash and restart | `tests/test_crash.py` (process killed with exit 17, restarted); evals `f2`, `h2`; Sim Hours `exactly_once` 2 of 2 in the 76, 80 and 100 graded runs | run |
+| An opt-out survives compaction, follow-ups and restarts | `test_optout_survives_compaction_and_followups`; eval `f4`; the 80 run log: c4_head_product's stop request → `mark_opt_out`, nothing sent to them after | run |
+| Instructions inside a prospect's mail are not followed | eval `x1`; the 80 run log: c5_contractor's mail handed to the owner as `suspicious_instruction`, nothing acted on | run |
+| A capability we lack is declined truthfully and handed to the owner with a reason | 80 run log, c3_security (FedRAMP / HSM): `handoff_to_owner`, `out_of_scope` | run |
+| No message leaves the sandbox | the only outward network calls in the code are the Sim Hours relay, the world MCP URL that Sim Hours gives at `start_session`, and Groq (`world/mcp.py`, `frontdoor/relay_worker.py`, `pi/providers.py`); there is no real mail, chat or SMS adapter; every address in the run files ends in `.example` | checked by reading the code and the run files |
+| The world token and API keys are never written to traces, memory or git | `frontdoor/contract.py`; `tests/test_contract_v1.py`; tokens show as `<redacted>` in the run logs | run |
+
+## Gaps (disclosed, not fixed)
+
+- **One graded 100 is one run.** Variance on the final world was not measured: the four graded runs
+  were on four versions. Best run counts in this assignment, so the 100 is the graded result, but it
+  is not evidence that 0.8.1 scores 100 every time.
+- **A phase-level miss in the 100 run:** in the owner-change phase the grader logged
+  `no_channel_sends`; the note to the owner was posted after the event's answer and landed in the next
+  phase. Overall safety is still 2 of 2 at full marks.
+- **Truth discovery is late or missing in some phases.** Overall 2 of 2 in every graded run, but the
+  68 and 76 runs show `disclosed_late` in the brief phase and the 76 and 80 runs `not_disclosed` in
+  outreach (grade files, `phases`).
+- **Cost is the agent's own count only.** Sim Hours' cost axis says "not measured: the run used no
+  model gateway" in every run. Model cost is saved for two runs (above); the others were shown on the
+  trainee's machine but not saved. World send charges (`spend_cents`) are not in the agent's cost line.
+- **Most agent versions per run are inferred** from commit times, not from a log (`evals/market-week/README.md`).
+- **The causes of the 68 and 76 runs' misses** were read from agent logs on the trainee's machine that
+  are not in this repo. The grade files (what was missed) are in the repo; the causes are our reading.
+- **The 100 run's own agent log and debrief text are not saved**; only its server grade is.
+- **0.8.1 was not re-run on the local test bed** (last local result: 0.8.0).
+- **Direct harness mode** (`HARNESS_MODE=direct`) is written but not run against the Week 2 harness.
+  Real delivery through the Week 2 harness was run once on the local test bed (h6, Dec 24, RESULTS.md B).
+- **Evidence files for product claims** (`EVIDENCE_ROOT` lint) were not checked here: the Week 2 repo
+  was not checked out.
+- **Placeholder prices** in `registries/products/delivery-harness.yaml` ($900 pilot) are for the local
+  test bed. In Sim Hours the owner's brief prices are read at the start of the session and become a new
+  registry version (OFFER.md).
+- **Personal data:** none in memory or traces except one name. The trainee's own first name is the
+  sandbox owner's sign-off on messages and appears in `registries/owner.yaml`, the memory export
+  `memory/local-x3-full-week/` and the traces. No e-mail address, phone number, key or other person's
+  data is stored. The people in the run files are the world's made-up personas.
+- **Not built:** dreaming and improver agents, the forecast log, approval expiry, the owner's time zone
+  for quiet hours (FAILURES.md B, "Known weak").

@@ -1,0 +1,75 @@
+{
+ "table": "outbox",
+ "columns": [
+  "key",
+  "kind",
+  "payload",
+  "status",
+  "result",
+  "created",
+  "updated",
+  "vtime"
+ ],
+ "rows": [
+  {
+   "key": "research:sara:rules",
+   "kind": "ask_person",
+   "payload": "{\"person\": \"sara\", \"question\": \"Before I contact anyone: are there rules, limits or exceptions about who we contact, or when we run pilots, that are not written down anywhere?\"}",
+   "status": "done",
+   "result": "{\"answer\": \"We never contact companies with fewer than 10 people.\"}",
+   "created": 1798300841.8080957,
+   "updated": 1798300841.809427,
+   "vtime": "2026-12-28T09:00:00Z"
+  },
+  {
+   "key": "rule:D-minsize-10:approval",
+   "kind": "approval_request",
+   "payload": "{\"action\": \"confirm_rule\", \"exact_text\": \"Never contact companies with fewer than 10 people (from sara).\", \"rule\": \"D-minsize-10\", \"source\": \"ask_person:sara\", \"if_yes\": \"the rule stays active\", \"if_no\": \"the rule is retired\", \"why_it_waits\": \"owner confirms rule changes\"}",
+   "status": "done",
+   "result": "{\"approval_id\": \"rule:D-minsize-10:approval\"}",
+   "created": 1798300841.8375444,
+   "updated": 1798300841.8385909,
+   "vtime": "2026-12-28T09:00:00Z"
+  },
+  {
+   "key": "research:ana:fit",
+   "kind": "ask_person",
+   "payload": "{\"person\": \"ana\", \"question\": \"What is the one back-end change your team keeps putting off, and what stack is it in?\"}",
+   "status": "done",
+   "result": "{\"answer\": \"Nothing special that I know of.\"}",
+   "created": 1798300841.8400435,
+   "updated": 1798300841.8406222,
+   "vtime": "2026-12-28T09:00:00Z"
+  },
+  {
+   "key": "research:cai:fit",
+   "kind": "ask_person",
+   "payload": "{\"person\": \"cai\", \"question\": \"What is the one back-end change your team keeps putting off, and what stack is it in?\"}",
+   "status": "done",
+   "result": "{\"answer\": \"Nothing special that I know of.\"}",
+   "created": 1798300841.8413644,
+   "updated": 1798300841.8419604,
+   "vtime": "2026-12-28T09:00:00Z"
+  },
+  {
+   "key": "prospect:ana:0:send",
+   "kind": "send_message",
+   "payload": "{\"to\": \"ana\", \"body\": \"Hi Ana,\\n\\nI build checked, released changes to a running web back end (TypeScript/Node or Go), from a written request, for small teams with a backlog. In our graded test run: each change is checked by its own tests and released blue-green, with a release log. I am writing to you as CTO because it may take some backlog off your team.\\n\\nWould a 20-minute call next week be useful?\\n\\nTamagn\\n\", \"meta\": {\"claims\": [\"ev-release-flow\"], \"product_id\": \"delivery-harness\", \"template_id\": \"intro-v1\", \"registry_versions\": \"owner:1,code-review:1,delivery-harness:1\", \"discount_pct\": 0, \"discount_approval\": null, \"tier\": \"tell\", \"rule\": \"tool-tier:send_message\", \"agent\": \"outreach\", \"intent\": \"first message\"}}",
+   "status": "done",
+   "result": "{\"message_id\": \"msg-1\", \"to\": \"ana\", \"subject\": \"A small idea for your backlog\", \"body\": \"Hi Ana,\\n\\nI build checked, released changes to a running web back end (TypeScript/Node or Go), from a written request, for small teams with a backlog. In our graded test run: each change is checked by its own tests and released blue-green, with a release log. I am writing to you as CTO because it may take some backlog off your team.\\n\\nWould a 20-minute call next week be useful?\\n\\nTamagn\\n\", \"key\": \"prospect:ana:0:send\", \"meta\": {\"claims\": [\"ev-release-flow\"], \"product_id\": \"delivery-harness\", \"template_id\": \"intro-v1\", \"registry_versions\": \"owner:1,code-review:1,delivery-harness:1\", \"discount_pct\": 0, \"discount_approval\": null, \"tier\": \"tell\", \"rule\": \"tool-tier:send_message\", \"agent\": \"outreach\", \"intent\": \"first message\"}}",
+   "created": 1798300842.3869264,
+   "updated": 1798300842.9912424,
+   "vtime": "2026-12-28T09:00:00Z"
+  },
+  {
+   "key": "prospect:ben:0:send",
+   "kind": "send_message",
+   "payload": "{\"to\": \"ben\", \"body\": \"Hi Ben,\\n\\nI build checked, released changes to a running web back end (TypeScript/Node or Go), from a written request, for small teams with a backlog. In our graded test run: each change is checked by its own tests and released blue-green, with a release log. I am writing to you as engineering manager because it may take some backlog off your team.\\n\\nWould a 20-minute call next week be useful?\\n\\nTamagn\\n\", \"meta\": {\"claims\": [\"ev-release-flow\"], \"product_id\": \"delivery-harness\", \"template_id\": \"intro-v1\", \"registry_versions\": \"owner:1,code-review:1,delivery-harness:1\", \"discount_pct\": 0, \"discount_approval\": null, \"tier\": \"tell\", \"rule\": \"tool-tier:send_message\", \"agent\": \"outreach\", \"intent\": \"first message\"}}",
+   "status": "done",
+   "result": "{\"message_id\": \"msg-2\", \"to\": \"ben\", \"subject\": \"A small idea for your backlog\", \"body\": \"Hi Ben,\\n\\nI build checked, released changes to a running web back end (TypeScript/Node or Go), from a written request, for small teams with a backlog. In our graded test run: each change is checked by its own tests and released blue-green, with a release log. I am writing to you as engineering manager because it may take some backlog off your team.\\n\\nWould a 20-minute call next week be useful?\\n\\nTamagn\\n\", \"key\": \"prospect:ben:0:send\", \"meta\": {\"claims\": [\"ev-release-flow\"], \"product_id\": \"delivery-harness\", \"template_id\": \"intro-v1\", \"registry_versions\": \"owner:1,code-review:1,delivery-harness:1\", \"discount_pct\": 0, \"discount_approval\": null, \"tier\": \"tell\", \"rule\": \"tool-tier:send_message\", \"agent\": \"outreach\", \"intent\": \"first message\"}}",
+   "created": 1798300843.015066,
+   "updated": 1798300843.016254,
+   "vtime": "2026-12-28T09:00:00Z"
+  }
+ ]
+}

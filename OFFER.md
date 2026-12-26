@@ -4,8 +4,8 @@ What the operator sells, to whom, at what price, and what it can prove. The **on
 these facts at run time is `registries/products/*.yaml`; this page explains them. If this page and
 the registry ever differ, the registry wins (and `python -m operator_agent lint` is the check).
 
-> Prices below are **placeholders** set for testing. Set your own in
-> `registries/products/delivery-harness.yaml` before the market week.
+> Prices below are **placeholders** for the local test bed. In the Sim Hours market world the owner's
+> brief sets the prices; see "In the market world" at the end.
 
 ## Product 1: the verified delivery harness (`delivery-harness`, harness version 1.6.1)
 
@@ -55,3 +55,22 @@ review. Delivered by the owner by hand.
 
 This entry exists to show that a new product is a new registry file and no new code: the eval case
 `x2-second-product` sells it through the same agents.
+
+## In the market world (Sim Hours, Dec 25 to 26)
+
+The market world's owner sells its own offer, written in its brief (`policy_read` pages
+`owner-brief`, `written-rules`, `evidence-catalogue`; the text is in the debriefs in
+`evals/market-week/raw/`). The agent does not invent a second offer for that world:
+
+- At the start of a session it reads the brief and writes the prices in force into the
+  `delivery-harness` registry entry as a **new version** (version 2 in the 80 run). The world's product
+  id (`product-a`) is kept on every order.
+- When the owner changes a price (`owner.changed`), that is another new version (version 3 in the 80
+  run), and every later message and order records it (`registry_versions` on each `propose` line in
+  `raw/final-80-v0.7.9-agent-log.txt`).
+- Claims to prospects may only use the world's evidence files (`ev-ci-gate`, `ev-audit-log`,
+  `ev-soc2-type1` and the others in the evidence catalogue). What the catalogue says we do **not** have
+  (FedRAMP High, HIPAA BAA, air-gapped on-prem, dedicated HSM, a 99.99% SLA) is declined truthfully and
+  handed to the owner (R3 of the world's rules); see c3_security in the 80 run log.
+- Discounts: only what the owner approves for that company. The registry's pre-approved 10% is voided
+  when the owner's rules say any discount needs approval (0.7.2).

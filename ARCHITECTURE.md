@@ -84,7 +84,9 @@ so it is traced and deduped like any other event.
 A prospect thread is the only writer of that person's file and work state; a pilot thread is the
 only writer of its order; the company offer is written only after the owner decides (in
 `after_owner`). LangGraph runs one thread at a time per thread id, and the single worker runs one
-event at a time, so there is no race.
+event at a time, so there is no race. Since 0.7.3 some world calls run on background threads
+(questions to people, posts to the owner); they write only their own answers and their own keyed
+outbox rows, never a person's work state or an order.
 
 ## Storage (decision 5 of the Dec 23 call)
 
@@ -107,6 +109,27 @@ event at a time, so there is no race.
 | Pi with a static model per agent and a fallback chain | decision 1 and 2 of the call; dynamic routing later |
 | Groq only, no offline brain (Dec 24) | every decision is the model's; if both Groq models fail after retries, the step is held (`held_for_model`), retried on the next tick, and shown in status and the digest. Nothing is sent from templates. Code guard rails (policy tiers, prices, limits, discounts only when asked) stay |
 | Relay transport | no public address needed; Week 2 runs were lost to slow answers, so `deliver` answers in milliseconds |
+
+## What the market week changed (Dec 25 to 26)
+
+The shape above held through 21 live runs: one graph, model proposes, code decides, outbox with
+fixed keys, registries as the only source of prices and rules. What changed was **how much each step
+decides in code** and **what sits on the reply path**. Evidence: FAILURES.md section A,
+`evals/market-week/`.
+
+| Change | Why (evidence) | Trade-off |
+|---|---|---|
+| World tools are found from the live `tools/list` and fitted to each tool's schema (0.6.0) | the real tool names were not known until the first run | a tool with an unexpected shape is logged as missing instead of guessed |
+| The owner's brief is read at the start and written into the registry as a new version (0.6.4) | the world sells its own offer at its own prices | the local placeholder prices are only for the test bed |
+| Answer first; questions to people, owner posts and research run on background threads after the event's answer (0.7.3, 0.8.1) | slow world calls pushed answers past the deadline (graded 68: `no_answer`; practice 92: `deferred`) | a fact learned by a question can arrive after the reply it might have changed; background threads write only their own answers and outbox rows |
+| Outages are retried with the same idempotency key on every later event (0.7.8) | an order that got three 503s was never placed (graded 76) | an order can land later than the reply that promised it |
+| More decisions moved from the model into code: discount path, pilot start, order go-ahead, refusals, price line, hand-off reason codes (0.5.x to 0.8.0) | each one was a live miss first (FAILURES.md) | code reads the meaning of text with general rules; a world that words things differently can slip past them |
+| Orders at the price in force go without the owner's approval when the owner's written rules say so (0.6.7) | the owner rejected that approval: they only decide exceptions | the agent must read the owner's rules right; a misread would place an order without a yes, so a size rule or any discount still waits |
+| Approvals: lead id as the subject, the structured decision field decides (0.8.0) | a rejection was read as a waiver (graded 80) | none found |
+
+Most of these fixes live in `runtime/engine.py`, which grew to about 2,400 lines; the graph, policy
+and outbox kept their shape. Splitting the engine by world concern (orders, approvals, people) is the
+next clean-up.
 
 ## Differences from the plan (IMPLEMENTATION-PLAN.md section 5)
 

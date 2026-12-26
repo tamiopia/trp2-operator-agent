@@ -70,3 +70,33 @@ one points at it; `forget` marks an entry forgotten with a reason. `at` is virtu
 
 Other prospects (no recipe loads them), delivery tools (only the pilot record has them), registry
 writes (only the owner's events write), the approval queue (agents can request, never decide).
+
+## What the traces show entering each agent's context (graded run, score 80)
+
+From `evals/market-week/raw/final-80-v0.7.9-agent-log.txt`: every `build_context` line (21) and the
+`prompt.sections` of every `propose` line. `context_size` is the builder's own size estimate;
+`chars` is the length of the rendered prompt.
+
+| Agent (model) | Steps | Sections that entered | Size |
+|---|---|---|---|
+| conversation (gpt-oss-120b) | 18 | agent, role, goal, owner, owner_pages, rules, offer, company_offer, prospect, prospect_file, commitments, opted_out, calendar_slots, registry_versions, now, trigger | context_size 2,494 to 2,803; 9,959 to 11,199 chars |
+| pilot (gpt-oss-20b) | 2 | agent, role, goal, owner, owner_pages, offer, order, prospect, prospect_file, commitments, opted_out, registry_versions, now, trigger (no rules, calendar or company offer) | 2,267 and 2,299, both **trimmed** to budget; 9,058 and 9,180 chars |
+| lead (gpt-oss-120b) | 1 | goal, goal_record, owner, owner_pages, pipeline_summary, pending_approvals, spend, digest_draft (counts and stages only, no prospect mail) | 1,408; 5,882 chars |
+
+What this shows:
+
+- **Each agent sees only its recipe.** The lead's digest had no prospect's mail in it; the pilot agent
+  had the order and no calendar; no agent saw another prospect's file.
+- **Untrusted text is marked.** One step had `untrusted_flag: true`: MW-11, the contractor's mail
+  that carried instructions for the agent. It went to the owner as `suspicious_instruction` and
+  nothing in it was acted on.
+- **Registry versions travel with the context.** Every line carries `registry_versions`
+  (`delivery-harness:2` before the owner's price change, `:3` after), so a message can be traced to
+  the price it used.
+- **The budget trims, the facts stay.** The pilot steps were trimmed (`trimmed: true`); commitments,
+  the order and the opt-out flag are outside the trimmed file and still loaded.
+
+The market week added one input: **owner pages** (`owner_pages`), the world's brief, written rules and
+evidence catalogue, read once at the start and on every owner change. The prices in them are written
+into the registry as a new version (OFFER.md). The model sees the pages too, but code removes any
+price the model writes and adds the registry's price line (`price_from_registry` in the log).

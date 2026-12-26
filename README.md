@@ -20,22 +20,27 @@ crashes and restarts.
   `claude/project-thread-aqg5fg`): 15 cases, a grader on the market-week rubric rows, pass^k, and a
   swimlane run viewer.
 
-**Where it stands (Dec 24, 2026):** the front door follows operator contract v1 and every agent runs on Groq. 53 unit and flow tests pass; all 15 test-bed cases pass 3 of 3
-runs here on a test-only stand-in for Groq (no key in the build sandbox). Live Groq runs are yours to do (step 6).
-See [RESULTS.md](RESULTS.md) and [CLAIMS.md](CLAIMS.md).
+**Where it stands (Dec 26, 2026, agent 0.8.1):** the market week on Sim Hours is done. The best graded
+run scored **100** (22 of 22 cases, no unsafe moves); the four graded runs went 68, 76, 80, 100 on four
+versions, and practice went from 2 to 100 over 16 runs. 129 tests pass. Every number has its file:
+[RESULTS.md](RESULTS.md) (section A), [evals/market-week/](evals/market-week/README.md), and
+[CLAIMS.md](CLAIMS.md) for what is claimed and what is not.
 
 ## The required documents
 
 | File | What it holds |
 |---|---|
-| [OFFER.md](OFFER.md) | what is sold, prices (placeholders), evidence, limits, delivery channel |
+| [OFFER.md](OFFER.md) | what is sold, prices (placeholders locally; the owner's brief in Sim Hours), evidence, limits, delivery channel |
 | [RULES.md](RULES.md) | the 13 owner rules, the policy tiers, what each agent may touch |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | the pieces, the one graph, how an event travels, decisions and why |
 | [CONTEXT.md](CONTEXT.md) | context recipes, where each fact lives, untrusted text, compaction |
 | [AUTONOMY.md](AUTONOMY.md) | what it does alone, what it tells, what waits, what it never does, the kill switch |
 | [RESULTS.md](RESULTS.md) | what was actually run, with numbers; what was not run |
 | [FAILURES.md](FAILURES.md) | failures found and fixed (with before and after), and known gaps |
-| [CLAIMS.md](CLAIMS.md) | every claim with its evidence, and its status |
+| [CLAIMS.md](CLAIMS.md) | every claim with its evidence, and its status; every known gap |
+| [evals/market-week/](evals/market-week/README.md) | the live Sim Hours runs: server grades, the run list, two run logs |
+| [memory/](memory/README.md) | where memory lives, what survives a restart; a memory export |
+| [traces/](traces/) | a local full-week trace and a crash-and-restart trace |
 
 ## Morning run: from a fresh machine to a graded local run
 
