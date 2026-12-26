@@ -220,3 +220,20 @@ def test_an_owner_chat_message_checks_every_approval_raised():
                             "channel": "owner-approvals", "from_person": "q_owner"}})
     e.drain()
     assert any(a.get("approval_id") == "ap_9" for a in f.names("teamchat_get_approval"))
+
+
+def test_a_delivery_stage_reads_as_its_status():
+    from operator_agent.frontdoor.contract import normalize_event
+    ev = normalize_event({"type": "delivery.updated", "id": "e3",
+                          "data": {"stage": "live", "lead_id": "p1", "order_id": "pilot-p1-1"}})
+    assert ev["type"] == "pilot.status_changed" and ev["status"] == "live" and ev["order_id"] == "pilot-p1-1"
+
+
+def test_an_owner_change_without_a_size_rule_still_applies_the_owner_policy():
+    e, fd, f = _e()
+    fd.deliver({"event_id": "oc2", "kind": "owner.changed", "virtual_now": "2026-12-30T06:00:00Z",
+                "payload": {"product_id": "product-a", "new_pilot_price_cents": 450000, "effective_day": 4,
+                            "new_rule": "Effective now: Product A pilot price is $4,500 (450000 cents)."}})
+    e.drain()
+    calls = f.names("crm_apply_owner_policy")
+    assert calls and calls[-1]["min_price_cents"] == 450000 and "min_free_company_size" in calls[-1]

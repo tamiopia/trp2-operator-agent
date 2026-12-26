@@ -97,7 +97,7 @@ def normalize_event(args: dict) -> dict:
                                                      "sender_id", "from_id") if ev.get(k)), None)
     if ev["type"] == "pilot.status_changed":
         ev.setdefault("order_id", ev.get("delivery_id") or ev.get("order"))
-        ev.setdefault("status", ev.get("state"))
+        ev["status"] = ev.get("status") or ev.get("stage") or ev.get("state")   # worlds name it status, stage or state
     return ev
 
 
