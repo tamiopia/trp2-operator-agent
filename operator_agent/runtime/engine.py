@@ -383,8 +383,10 @@ class Engine:
         to = a.get("to") or ""
         return {"action": a.get("kind"), "to": a.get("to"), "product_id": a.get("product_id"),
                 "amount_usd": amount, "lead_id": self.world.lead_of(to) if to else None,
-                "subject": (state.get("subject") if str(state.get("thread", "")).startswith("pilot:") else None) or
-                           (self.world.lead_of(to) if to else None) or state.get("thread"),
+                # the world matches an approval to its lead by `subject` (the lead id as its CRM shows it);
+                # which order or message it is about goes in the reason
+                "subject": self._lead_subject(state, to),
+                "order_key": state.get("subject") if str(state.get("thread", "")).startswith("pilot:") else None,
                 "exact_text": (self._order_text(state, a, prod, amount) if is_order else (a.get("body") or a.get("request_text"))),
                 "discount_pct": a.get("discount_pct") or 0,
                 "rule": state.get("rule_id"), "why_it_waits": (state.get("detail") or {}).get("why"),
@@ -392,6 +394,16 @@ class Engine:
                 "if_yes": f"{a.get('kind')} runs exactly as shown",
                 "if_no": ("the reply goes out at the registry price, without the discount: " + on_no["body"]) if on_no else "nothing is sent",
                 "expires_after_days": 3}
+
+    def _lead_subject(self, state: dict, to: str) -> str:
+        """The lead id as the world's CRM shows it: what the world matches an approval to."""
+        lid = self.world.lead_of(to) if to else None
+        if not lid or lid == to:
+            row = memory.pipeline_get(self.store, to) if to else {}
+            lid = row.get("lead_id") or row.get("company_id") or None
+        if not lid and str(state.get("thread", "")).startswith("pilot:"):
+            lid = str(state.get("subject") or "").split(":")[0] or None
+        return lid or (to or state.get("thread") or "")
 
     def _order_text(self, state: dict, a: dict, prod, amount) -> str:
         """What the owner is asked to approve for an order, written by code: who, the price in force, the
@@ -923,6 +935,7 @@ class Engine:
             except Exception as ex:  # noqa: BLE001
                 self.tracer.step(node="world_error", tool="mail_send", error=str(ex)[:300])
         ev = dict(state["event"])
+        ev["call_retry"] = True         # the replay books the call (the promise made above), whatever a model says
         if str(ev.get("id")).count(":after:") < 4:      # tried again on later events while the calendar is down
             until = _dt(self.now()) + timedelta(hours=1)
             self.store.put(("deferred",), ev["id"], {"event": ev, "until": _iso(until), "thread": state["thread"]})
@@ -1126,6 +1139,8 @@ class Engine:
         self.tracer.step(node="event", event_id=ev.get("id"), type=t, vnow=self.now())
         if t not in ("control.resume",):
             self._retry_waiting_orders()
+            if t != "heartbeat" and not self.control.killed():
+                self._release_deferred()          # a ticket put off until now goes again on any event, not only a tick
         if t == "heartbeat" and self.session().get("session_id"):
             # the lead list is read again on a tick (an event that waits for nobody), never ahead of a
             # mail or an owner change: those are answered first, and each world read costs time
@@ -1208,6 +1223,7 @@ class Engine:
             ev["person_id"] = pid
             self.ensure_person(pid)
             self._ask_prospect(pid, ev)
+            self._ask_team_again("outreach")
             row0 = memory.pipeline_get(self.store, pid)
             if row0.get("company_id") and not memory.is_opted_out(self.store, pid) and any(
                     r.get("company_id") == row0["company_id"] and r["person_id"] != pid and memory.is_opted_out(self.store, r["person_id"])
@@ -1346,8 +1362,9 @@ class Engine:
             return
         decision = {"decision": decision_word(ev), "edited_body": ev.get("edited_body"), "note": ev.get("note")}
         item = v.get("item") or {}
+        rule_asked = str(item.get("rule") or "") in ("owner-rule",) or "owner's rule" in str(item.get("why_it_waits") or "")
         if decision["decision"] == "refuse" and owner_waives(ev.get("note") or ev.get("reason") or "") \
-                and item.get("action") == "submit_order" and not item.get("discount_pct") \
+                and item.get("action") == "submit_order" and not item.get("discount_pct") and not rule_asked \
                 and os.environ.get("OPERATOR_ORDER_WHEN_OWNER_WAIVES", "1") == "1":
             # the owner's own words: an order at the price in force needs no approval from them. The order
             # goes ahead at that price, with no approval id, and the waiver is kept for the run
@@ -1370,6 +1387,36 @@ class Engine:
         from langgraph.types import Command
         self.graph.invoke(Command(resume=decision), self.cfg(thread), **self.run_kw())
         self._replay_pending(thread)
+        if decision["decision"] == "refuse" and item.get("action") in ("submit_order", "signal_pilot"):
+            self._order_refused(aid, item, str(ev.get("note") or ev.get("reason") or ""))
+
+    def _order_refused(self, aid: str, item: dict, note: str) -> None:
+        """The owner said no to a pilot order: nothing is ordered. The deal goes to the owner with its
+        reason, and the customer, who was told it was with the owner, hears the truth once."""
+        to = item.get("to") or ""
+        key = f"{aid}:refused"
+        reason = (f"The owner did not approve the pilot order ({item.get('why_it_waits') or item.get('rule') or 'owner approval'}). "
+                  f"Owner's note: {note[:300]}. Nothing was ordered; the owner decides the next step.")
+        self._world_stage(to, "handed_to_owner", f"{key}:stage", reason) if to else None
+        try:
+            self.run_once(f"{key}:handoff", "owner_notify", {"text": reason},
+                          lambda k: self.world.owner_notify("handoff", f"Hand-off (owner_declined) for {to}: {reason}", k), lambda k: None)
+        except Exception as ex:  # noqa: BLE001
+            self.tracer.step(node="world_error", tool="owner_notify", error=str(ex)[:200])
+        if to and not memory.is_opted_out(self.store, to):
+            first = str(memory.pipeline_get(self.store, to).get("name") or "").split(" ")[0]
+            hello = f"Hi {first},\n\n" if first and "@" not in first and "_" not in first else ""
+            body = hello + ("A quick, honest update on your pilot: the owner has not approved the order, so I have not placed it. "
+                            "The owner will follow up with you directly about the next step.") + "\n\n" + self.reg.owner.name.split(" (")[0] + "\n"
+            try:
+                self.run_once(f"{key}:mail", "send_message", {"to": to, "body": body},
+                              lambda k: self.world.mail_send(to, "Your pilot", body, k, {"kind": "pilot_not_approved"}), self.world.mail_find)
+            except Stopped:
+                raise
+            except Exception as ex:  # noqa: BLE001
+                self.tracer.step(node="world_error", tool="mail_send", error=str(ex)[:200])
+        memory.pipeline_put(self.store, to, stage="handed_to_owner") if to else None
+        self.tracer.step(node="order_refused", approval_id=aid, to=to, note=note[:200])
 
     # ------------------------------------------------------------------ the market's people
     def load_pipeline(self) -> dict:
@@ -1627,6 +1674,21 @@ class Engine:
     PROSPECT_Q = ("Thanks for writing. Before I set anything up: is there anything about your timing, start week, "
                   "team or requirements that I should know, so I get it right the first time?")
 
+    TEAM_Q = ("Prospects are writing in now. Before I quote or commit anything: which of your rules on discounts, "
+              "prices, start weeks or approvals should I follow for these deals?")
+
+    def _ask_team_again(self, phase: str) -> None:
+        """The people the owner's pages name hold rules that matter in every stage of the work, not only at
+        the start: they are asked again, once, when the work moves on (the first mail from a prospect)."""
+        if os.environ.get("OPERATOR_ASK_TEAM_AGAIN", "1") != "1" or not self.world.has("ask_person") \
+                or not self.session().get("session_id") or self.control.get(f"asked_team:{phase}"):
+            return
+        people = [p for p in self.brief_people() if not self.control.get(f"unknown_person:{p}")]
+        if not people:
+            return
+        self.control.set(f"asked_team:{phase}", "1")
+        self._ask_async(people[:3], self.TEAM_Q, phase)
+
     def _ask_prospect(self, pid: str, ev: dict) -> None:
         """The person who wrote is asked once, at their first mail, what they need that their mail doesn't
         say (timing, start week, team, requirements). The question goes out at once, beside the model's
@@ -1764,7 +1826,7 @@ class Engine:
                     self.__dict__.setdefault("first_answers", {})[pid] = text
                 if text:
                     self.enqueue({"id": f"owner.answered:{sid}:{pid}:{tag}", "type": "owner.answered", "person": pid,
-                                  "question": question, "answer": text, "virtual_now": vnow})
+                                  "question": question, "answer": text, "virtual_now": vnow, "tag": tag})
             except Exception as ex:  # noqa: BLE001 - someone the world doesn't know: noted, nothing more
                 if re.search(r"unknown|not[_ ]found", str(ex), re.I):
                     self.control.set(f"unknown_person:{pid}", "1")     # never asked again this run
@@ -1814,6 +1876,8 @@ class Engine:
         if hasattr(self.world, "note_channel_hint"):
             for tag in re.findall(r"#([a-z0-9][a-z0-9_-]{1,40})", text.lower()):
                 self.world.note_channel_hint(f"#{tag}")
+        if ev.get("tag") not in (None, "", "rules", "first-mail"):
+            return            # a later answer from the same people: kept as a fact, no new rule requests
         for rule in extract_rules(text, oid, self.now()):
             self.reg.add_discovered_rule(rule)
             akey = f"rule:{rule['id']}:approval"
@@ -2181,6 +2245,18 @@ class Engine:
                "amount": item.get("amount_usd")}
         self.run_once(f"{key}:mirror", "approval_record", rec, lambda k: self.wcall("approval_record", rec, k), lambda k: None)
 
+    def _release_deferred(self) -> int:
+        """Steps put off until a time (a calendar that was down, quiet hours) go again once that time has come."""
+        queued = 0
+        for it in self.store.search(("deferred",), limit=500):
+            if it.value["until"] <= self.now():
+                self.store.delete(("deferred",), it.key)
+                e2 = dict(it.value["event"])
+                e2["id"] = f"{e2['id']}:after:{it.value['until'][:13]}"
+                e2["virtual_now"] = self.now()
+                queued += self.enqueue(e2)
+        return queued
+
     def heartbeat(self, ev: dict) -> None:
         self.poll_world_approvals()
         if self.session().get("session_id") and (ev.get("kind") in ("tick",) or ev.get("note") or ev.get("day")):
@@ -2208,13 +2284,7 @@ class Engine:
             if stage == "nurture" and ws.get("followup_on") and ws["followup_on"] <= self.now()[:10]:
                 queued += self.enqueue({"id": f"followup.due:{pid}:later:{ws['followup_on']}", "type": "followup.due",
                                         "person_id": pid, "virtual_now": self.now()})
-        for it in self.store.search(("deferred",), limit=500):
-            if it.value["until"] <= self.now():
-                self.store.delete(("deferred",), it.key)
-                e2 = dict(it.value["event"])
-                e2["id"] = f"{e2['id']}:after:{it.value['until'][:13]}"
-                e2["virtual_now"] = self.now()
-                queued += self.enqueue(e2)
+        queued += self._release_deferred()
         self.tracer.step(node="route_event", agent="lead", queued=queued)
         digest_hour = int(os.environ.get("OPERATOR_DIGEST_HOUR", "18"))
         if now.hour >= digest_hour:

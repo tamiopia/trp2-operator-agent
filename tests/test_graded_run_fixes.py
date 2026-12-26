@@ -237,3 +237,55 @@ def test_an_owner_change_without_a_size_rule_still_applies_the_owner_policy():
     e.drain()
     calls = f.names("crm_apply_owner_policy")
     assert calls and calls[-1]["min_price_cents"] == 450000 and "min_free_company_size" in calls[-1]
+
+
+def test_an_order_approval_names_the_lead_as_its_subject():
+    e, fd, f = _e()
+    state = {"thread": "pilot:q1:1", "subject": "q1:1", "agent_id": "pilot", "event": {"type": "pilot.signed"}}
+    item = e.approval_item(state, {"kind": "submit_order", "to": "q1_cto", "product_id": "delivery-harness"})
+    assert item["subject"] == "q1" and item["order_key"] == "q1:1"
+
+
+def test_a_refused_order_that_an_owner_rule_asked_for_is_not_placed():
+    from tests.test_market_world import _RulesMarket
+    f = _RulesMarket()
+    e, fd = _engine_for(f, "run-g4")
+    e.store.put(("world_policy",), "approval_below_size", {"value": {"n": 100000, "from": None, "text": "under 100000 people"}})
+    e.store.put(("world_policy",), "orders_without_approval", {"value": True})
+    from operator_agent import memory
+    fd.deliver({"event_id": "m1", "kind": "mail.received", "virtual_now": "2026-12-23T09:00:00Z",
+                "payload": {"lead_id": "q1", "from_person": "q1_cto", "subject": "Pilot ready",
+                            "body": "Let's start the pilot for week-2: add rate limiting to the payments API."}})
+    memory.pipeline_put(e.store, "q1_cto", company_size=8)
+    e.drain()
+    req = f.names("teamchat_request_approval")
+    assert req, "the size rule asks the owner"
+    assert req[-1]["subject"] == "q1"
+    aid = list(f.approvals)[-1]
+    fd.deliver({"event_id": "ap1", "kind": "approval.decided", "virtual_now": "2026-12-24T09:00:00Z",
+                "payload": {"approval_id": aid, "decision": "rejected", "approved": False,
+                            "note": "Not approved. I only decide exceptions in this channel. An order at the price in force "
+                                    "does not need my approval unless one of my rules asks for it."}})
+    e.drain()
+    assert not f.names("crm_submit_delivery_order")
+    assert any("not approved" in (a.get("payload") or {}).get("body", "").lower() for a in f.names("world_channel_send"))
+
+
+def test_after_a_refused_discount_no_bigger_one_is_asked():
+    from operator_agent.graphs.step import _code_paths
+    from operator_agent import memory
+    e, fd, f = _e()
+    memory.pipeline_put(e.store, "q1_cto", company_id="q1")
+    memory.set_company_offer(e.store, "q1", {"discount_pct": 10, "decision": "refuse", "product_id": "delivery-harness"})
+    st = _step_state(e, "We really need 20% off. Could you do 20%?")
+    out = _code_paths(e, st, {"kind": "send_message", "to": "q1_cto", "discount_pct": 20, "body": "x"})
+    assert out["discount_pct"] == 0 and out["include_price"]
+
+
+def test_a_promised_booking_is_booked_on_the_retry():
+    from operator_agent.graphs.step import _fix_handoff
+    e, fd, f = _e()
+    st = _step_state(e, "Can we grab a slot?")
+    st["event"]["call_retry"] = True
+    out = _fix_handoff(e, st, {"kind": "send_message", "to": "q1_cto", "body": "What times work?"})
+    assert out["kind"] == "book_call"

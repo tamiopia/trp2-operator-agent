@@ -170,6 +170,21 @@ def _code_paths(e, state, a: dict) -> dict:
     keep_handoff = kind == "handoff_to_owner" and _reason_code(a.get("reason_code") or "") in ("asked_for_person", "suspicious_instruction")
     if t == "mail.reply" and kind not in ("mark_opt_out",) and not keep_handoff:
         asked = asked_discount_pct(text)
+        person0 = memory.pipeline_get(e.store, a.get("to") or "") if a.get("to") else {}
+        co0 = memory.company_offer(e.store, person0.get("company_id")) if person0.get("company_id") else None
+        if co0 and co0.get("decision") == "refuse" and (asked or float(a.get("discount_pct") or 0)):
+            # the owner already said no to a discount for this company: no new (or bigger) request; the reply
+            # holds the price in force (decided in code)
+            pid = a.get("product_id") or co0.get("product_id") or person0.get("product_id") or ""
+            if pid not in e.reg.products:
+                pid = next((p.id for p in e.reg.products.values() if p.offer.pilot), next(iter(e.reg.products), ""))
+            body = ("I understand the budget pressure. I checked with the owner, and we can't offer a discount on the pilot, "
+                    "so the price stays the one in force. If that works for you, I'm glad to set it up.")
+            b = blank(kind="send_message", to=a.get("to"), product_id=pid, template_id="reply-v1", body=body, ask="",
+                      include_price=True, discount_pct=0.0, claims=[], intent="discount_declined",
+                      note="the owner refused a discount for this company before: the price in force holds (code)")
+            b["decided_by"] = "code"
+            return b
         if asked and not a.get("discount_pct"):
             # a prospect's discount request is always answered through the policy: it grants a percent
             # only when the owner pre-approved it, and otherwise asks the owner. A hand-off or a
@@ -294,6 +309,13 @@ def _fix_handoff(e, state, a: dict) -> dict:
             note="no go-ahead in the mail (or a review is still to come): a reply instead of an order, decided in code")
         b = blank(kind="send_message", to=a.get("to"), product_id=a.get("product_id") or "", template_id="reply-v1", body=body,
                   ask="", include_price=False, intent="pilot_interest", note="no order before a go-ahead (code)")
+        b["decided_by"] = "code"
+        return b
+    if ev.get("call_retry") and a.get("kind") not in ("book_call", "mark_opt_out") and state.get("thread", "").startswith("prospect:"):
+        # we told this person we'd send a confirmed time once the calendar was back: the retry books it
+        _tr(e, state, "call_retry", model_kind=a.get("kind"), note="a promised booking is retried (code)")
+        b = blank(kind="book_call", to=a.get("to"), product_id=a.get("product_id") or "", template_id="reply-v1",
+                  body="", ask="", intent="call_request", note="promised booking retried (code)")
         b["decided_by"] = "code"
         return b
     if on_reply and a.get("kind") == "handoff_to_owner" and (a.get("reason_code") in ("asked_for_person", "unclear_intent", "")) \
