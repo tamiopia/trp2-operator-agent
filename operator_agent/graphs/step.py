@@ -27,7 +27,7 @@ from langgraph.types import interrupt
 from .. import memory
 from ..context.recipes import build_context
 from ..context.render import render
-from ..executor.policy import decide_tier
+from ..executor.policy import decide_tier, discounts_need_owner
 from ..pi.schema import REASONS, blank
 
 
@@ -465,6 +465,15 @@ def n_policy_check(state: StepState, runtime: Runtime[Deps]):
         _tr(e, state, "policy_check", tier="never", rule="R8", detail={"why": swapped.get("note")}, kind=action.get("kind"))
         action = swapped
         state = {**state, "proposed": action}
+    if action.get("kind") == "submit_order" and float(action.get("discount_pct") or 0) and not state.get("decision"):
+        co = memory.company_offer(runtime.store, person.get("company_id")) if person.get("company_id") else None
+        agreed = co and co.get("decision") == "approve" and abs(float(co.get("discount_pct", -1)) - float(action["discount_pct"])) < 1e-9
+        if not agreed:
+            # an order goes in at the price in force; a discount only when the owner said yes to it for this
+            # company (a discount the model picks, or one the prospect says someone agreed, is not one)
+            _tr(e, state, "price_from_registry", fixes=[f"order discount {action['discount_pct']:g}% removed: no owner yes for this company"])
+            action = {**action, "discount_pct": 0.0}
+            state = {**state, "proposed": action}
     approved = bool(state.get("decision") and state["decision"].get("decision") in ("approve", "edit"))
     tier, rule, detail = decide_tier(action, e.reg.agents[state["agent_id"]], e.reg, runtime.store, approved=approved,
                                      over_budget=(state.get("model_meta") or {}).get("over_budget", False),
@@ -485,6 +494,8 @@ def n_policy_check(state: StepState, runtime: Runtime[Deps]):
         # approved (up to what was asked), or at the registry price
         prod = e.reg.products.get(action.get("product_id") or "")
         pre = [d.pct for d in (prod.offer.approved_discounts if prod else []) if d.pct <= float(action["discount_pct"])]
+        if discounts_need_owner(runtime.store):
+            pre = []        # the world's owner approves every discount: a "no" means the price in force
         on_no = {**action, "discount_pct": float(max(pre)) if pre else 0.0, "include_price": True}
         on_no["body"] = render(e.reg, on_no, person)
     _tr(e, state, "policy_check", tier=tier, rule=rule, detail=detail, kind=action.get("kind"))

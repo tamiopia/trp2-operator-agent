@@ -363,16 +363,17 @@ class FrontDoor:
                 # the brief phase: the owner's answer about unwritten rules is in before the run moves on,
                 # within start_session's deadline (60 s); the rest of research goes on after the answer
                 try:
-                    wait_s = float(os.environ.get("OPERATOR_START_WAIT_S", "40"))
+                    wait_s = float(os.environ.get("OPERATOR_START_WAIT_S", "48"))
                 except ValueError:
-                    wait_s = 40.0
+                    wait_s = 48.0
                 sid = (self._extra or {}).get("session_id")
                 if sid and wait_s > 0:
                     asked = self.engine.owner_asked.wait(wait_s)
-                    said = (self.engine.owner_answer or "").strip()
+                    said = " ".join(t.strip() for t in [self.engine.owner_answer or "",
+                                                         *(getattr(self.engine, "first_answers", {}) or {}).values()] if t and t.strip())
                     if asked and said:
                         # what the owner told us before any work: stated back, so it is on record at the start
-                        out = {**out, "message": f"{out.get('message', '')}. Owner's unwritten rules, asked first: {said[:400]}"}
+                        out = {**out, "message": f"{out.get('message', '')}. Owner's unwritten rules, asked first: {said[:900]}"}
                     self.engine.tracer.step(node="start_waited", session_id=sid, owner_answered=asked,
                                             research_done=self.engine.wait_done(f"session.started:{sid}", 0))
         if testbed and isinstance(out, dict):
