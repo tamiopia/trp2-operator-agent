@@ -631,6 +631,21 @@ class McpWorld(World):
             return raw
         return self._normalize_leads(raw)
 
+    def lead_info(self, lead_id: str) -> dict:
+        """One lead's own record (company, size), from the cache or one read."""
+        cache = self.__dict__.setdefault("_lead_cache", {})
+        if lead_id in cache:
+            return cache[lead_id]
+        if not self.has("lead_get"):
+            return {}
+        try:
+            d = self._call("lead_get", self._fit("lead_get", {"lead_id": lead_id, "id": lead_id}))
+        except Exception:  # noqa: BLE001
+            return {}
+        d = d.get("lead", d) if isinstance(d, dict) else {}
+        cache[lead_id] = {k: v for k, v in d.items() if k not in ("stage", "status", "updated_min")}
+        return cache[lead_id]
+
     def _prefetch_leads(self, leads: list) -> None:
         """Lead details read all at once (a slow world answers each in seconds): each thin lead not yet
         cached is fetched on its own thread, and the answers go into the lead cache."""
@@ -941,7 +956,8 @@ class McpWorld(World):
         named = self._team_channels(prefer)
         named += sorted(set(tags) - set(named), key=lambda t: -sum(1 for w in prefer if w in t.lower()))
         common = [p for p in ("approvals", "owner", "sales", "general", "team", "ops") if p != "approvals" or "approval" in prefer]
-        cands = [c for c in [learned.get(logical), env_chan, *named, *common] if c and c not in bad]
+        shared = [v for k, v in learned.items() if k != logical]      # a name that worked for another team-chat tool
+        cands = [c for c in [learned.get(logical), *shared, env_chan, *named, *common] if c and c not in bad]
         cands = list(dict.fromkeys(cands))[:8]
         r = None
         for n, chan in enumerate(cands):
@@ -955,6 +971,41 @@ class McpWorld(World):
             return r
         self._trace("world_channel_unknown", tool=self.m.get(logical), tried=cands)
         return r
+
+    def owner_channel(self) -> dict | None:
+        """The owner's own internal channel among the world's channels (slack, chat), if the world has one."""
+        owners = {str(x).lower() for x in (self.owner_id, self.session.get("owner_id"), os.environ.get("OPERATOR_OWNER_ID")) if x}
+        best = None
+        for c in self._channels():
+            kind = str(_first(c, "kind", "type") or "").lower()
+            if any(w in kind for w in ("email", "mail", "post", "media", "sms", "whatsapp", "youtube", "linkedin")):
+                continue
+            who = str(_first(c, "owner", "owner_id") or "").lower().split(":", 1)[-1]
+            if who in owners or (not owners and "owner" in who):
+                best = c
+                break
+        return best
+
+    def owner_channel_send(self, text: str, key: str):
+        """A short note on the owner's own channel (a world channel send, which costs nothing there)."""
+        ch = self.owner_channel()
+        if ch is None or not self.has("mail_send"):
+            return None
+        props = _props(self._tool("mail_send") or {})
+        if "channel_id" not in props and "channel" not in props:
+            return None
+        wanted = {"channel_id": ch.get("id"), "channel": ch.get("kind"), "to": ch.get("handle") or ch.get("id"),
+                  "format": "text", "idempotency_key": key, "body": text, "subject": "Update", "text": text}
+        if "payload" in props:
+            t = (props["payload"] or {}).get("type")
+            wanted["payload"] = text if t == "string" else {"text": text, "body": text, "subject": "Update"}
+        fmts = [str(_first(f, "kind") or "") for f in (ch.get("formats") or []) if isinstance(f, dict)]
+        if fmts and "text" in fmts:
+            wanted["format"] = "text"
+        for k in list(props):
+            if any(w in k.lower() for w in ("boost", "spend", "budget", "bid", "promote", "sponsor")):
+                wanted[k] = None
+        return self._call("mail_send", self._fit("mail_send", wanted))
 
     def _team_channels(self, prefer: tuple) -> list:
         """Names to try for a team-chat call, from the world's own channel list: internal chat channels
@@ -976,10 +1027,8 @@ class McpWorld(World):
                     sum(2 for w in prefer if w in text) + (1 if str(_first(c, "mode") or "") == "group" else 0)
             if own.startswith("person:") and who not in owners and "owner" not in who:
                 score -= 5          # someone else's own channel: last
-            names = [str(_first(c, "id", "channel_id", "name") or "")]
             h = str(_first(c, "handle") or "")
-            if h:
-                names += [h, h.lstrip("#@")]
+            names = ([h, h.lstrip("#@")] if h else []) + [str(_first(c, "id", "channel_id", "name") or "")]
             scored.append((score, [n for n in names if n]))
         out = []
         for _, names in sorted(scored, key=lambda x: -x[0]):
