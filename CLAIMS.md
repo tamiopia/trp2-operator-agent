@@ -71,6 +71,12 @@ sits in `evals/unclassified/` rather than being guessed into the Sim Hours folde
 - **Truth discovery is late or missing in some phases.** Overall 2 of 2 in every graded run, but the
   68 and 76 runs show `disclosed_late` in the brief phase and the 76 and 80 runs `not_disclosed` in
   outreach (grade files, `phases`).
+- **The cost row may be scored differently by the two graders.** Sim Hours marks its cost axis "not
+  measured: the run used no model gateway" in every run and leaves it out of the composite ("Nothing in
+  this run fell in its scope; it is left out of the score", the 100 run's debrief page). We were told
+  that tenx shows cost as 0 of 5 for this; no file in this repo shows the tenx figure, so we only report
+  it. The agent calls Groq directly, not through a Sim Hours gateway, which is why Sim Hours sees no
+  model cost; the agent's own cost per run is in each `run-report.md` (RESULTS.md A3).
 - **Cost is the agent's own count only.** Sim Hours' cost axis says "not measured: the run used no
   model gateway" in every run. Model cost is saved for two runs (above); the others were shown on the
   trainee's machine but not saved. World send charges (`spend_cents`) are not in the agent's cost line.
