@@ -665,7 +665,10 @@ class Engine:
         if not hasattr(self.world, "owner_channel_send"):
             return
         if background and os.environ.get("OPERATOR_OWNER_ASK_SYNC") != "1" and not self.control.killed():
-            threading.Thread(target=self.owner_post, args=(key, text), daemon=True, name=f"post-{key}").start()
+            def later():
+                self._wait_for_quiet_world()
+                self.owner_post(key, text)
+            threading.Thread(target=later, daemon=True, name=f"post-{key}").start()
             return
         try:
             self.run_once(f"owner-post:{key}", "owner_post", {"text": text[:900]},
@@ -1006,6 +1009,7 @@ class Engine:
             if ev is None:
                 break
             self.busy = True
+            self._cur_type = str(ev.get("type") or "")
             try:
                 with self.work_lock:
                     self._chain, self._chain_tid = [], threading.get_ident()
@@ -1025,6 +1029,7 @@ class Engine:
                 self.refresh_snapshot()
             finally:
                 self.busy = False
+                self._cur_type = ""
                 self._done_event(ev["id"]).set()
             n += 1
         if self.recovering and self.queue.size() == 0:
@@ -1529,6 +1534,21 @@ class Engine:
     OWNER_Q = ("Before I contact anyone: are there rules, limits or exceptions about discounts, prices, pilot "
                "start dates or who we contact that are not written down anywhere?")
 
+    OUTSIDE = ("mail.reply", "mail.received", "tick", "heartbeat", "owner.changed", "approval.decided",
+               "pilot.status_changed", "chat.message", "pilot.signed", "pilot.submitted", "after.reply")
+
+    def _wait_for_quiet_world(self, limit_s: float = 150.0) -> None:
+        """A question to a person is a slow call (the world writes its answer), and the world answers one
+        call at a time: a question asked while a mail is being answered holds that answer up past its
+        deadline. So a question waits until no outside event is waiting or being worked on."""
+        if os.environ.get("OPERATOR_OWNER_ASK_SYNC") == "1":
+            return
+        end = time.time() + limit_s
+        while time.time() < end:
+            if not (self.busy and getattr(self, "_cur_type", "") in self.OUTSIDE) and not self._mail_waiting():
+                return
+            time.sleep(0.5)
+
     def _hold_start(self) -> bool:
         """True when this start is the one that asks the first questions (the start then waits for them)."""
         return not self.control.get("asked_owner_rules") and self.world.has("ask_person")
@@ -1614,6 +1634,7 @@ class Engine:
 
         def one(pid):
             try:
+                self._wait_for_quiet_world()
                 ans = self.world.ask_person(pid, question, f"research:{pid}:{tag}")
                 text = _answer_text(ans)
                 if text and tag == "rules":

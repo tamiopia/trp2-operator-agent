@@ -1,6 +1,6 @@
 [project]
 name = "trp2-operator-agent"
-version = "0.7.2"
+version = "0.7.3"
 description = "TRP2 Week 3 operator agent: registries + one executor + LangGraph workflows + the Pi provider layer"
 requires-python = ">=3.10"
 dependencies = [

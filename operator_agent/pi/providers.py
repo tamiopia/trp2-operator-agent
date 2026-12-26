@@ -62,7 +62,7 @@ class GroqProvider:
     def __init__(self):
         import groq
         self.groq = groq
-        self.client = groq.Groq(max_retries=0, timeout=float(os.environ.get("PI_TIMEOUT_S", "60")))
+        self.client = groq.Groq(max_retries=0, timeout=float(os.environ.get("PI_TIMEOUT_S", "20")))
         self.no_schema: set[str] = set()   # models now asked in JSON object mode
         self.no_effort: set[str] = set()   # models that rejected reasoning_effort
         self.misses: dict[str, int] = {}   # schema misses per model
