@@ -344,6 +344,9 @@ def _coerce(val, spec: dict, name: str):
     t = spec.get("type")
     if isinstance(t, list):
         t = next((x for x in t if x != "null"), None)
+    if t in ("integer", "number") and isinstance(val, str) and not re.fullmatch(r"\s*-?\d+(\.\d+)?\s*", val):
+        m = re.search(r"\d+(?:\.\d+)?", val)        # "week-2" for a number field: its number
+        val = m.group(0) if m else val
     try:
         if t == "integer" and not isinstance(val, bool):
             return int(round(float(val)))

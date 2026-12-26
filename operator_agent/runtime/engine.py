@@ -46,6 +46,17 @@ def start_week_from(text: str):
     return words.get(m.group(1)) if m else None
 
 
+def start_week_token(text: str, fallback=None):
+    """The start week for an order, in the form the person (and the world's people) wrote it: "week-2"
+    when they wrote "week-2" or "week 2", otherwise the bare number we can read, else the fallback."""
+    n = start_week_from(text)
+    if n is None:
+        return fallback
+    if re.search(r"\bweek[\s_-]+\d{1,2}\b", (text or "").lower()):
+        return f"week-{n}"
+    return n
+
+
 def slot_words(slot) -> str:
     """A slot as a person reads it: an ISO time as day, date and time; an id that carries a day and a
     time ("p-d1-1000") as "day 1 at 10:00"; anything else as the first open time on the calendar."""
@@ -563,7 +574,7 @@ class Engine:
             # the world's own fields (a CRM order takes Factory v1 fields plus these); a world that
             # doesn't list them in its schema never receives them
             fields.update({"lead_id": self.world.lead_of(order["person_id"]), "person_id": order["person_id"],
-                           "start_week": start_week_from(order.get("request_text") or a.get("request_text") or "") or self.week_of_run(),
+                           "start_week": start_week_token(order.get("request_text") or a.get("request_text") or "", self.week_of_run()),
                            "approval_id": self.world_approval_id(state.get("approval_id")),
                            "world_product_id": self.world_product_id(product)})
             r = self.run_once(f"pilot:{order_key}:submit", "submit_order", fields, lambda k: h.submit(fields, k), h.find)
@@ -596,7 +607,7 @@ class Engine:
             self.tracer.step(node="order_revenue", order_id=r.get("order_id", fields["order_id"]), product_id=product.id,
                              price_usd=price, discount_pct=disc, accepted=r.get("accepted", True), vnow=now,
                              registry_versions=self.reg.version_stamp())
-            week = fields.get("start_week")
+            week = start_week_from(str(fields.get("start_week") or "")) or fields.get("start_week")
             if status == "submitted":   # the world moves the lead to pilot_ordered itself, from the order
                 memory.pipeline_put(s, order["person_id"], stage="pilot_ordered")
                 if not order.get("ack_sent"):     # their answer already said it is being placed: no second mail
@@ -1089,8 +1100,10 @@ class Engine:
             self.control.set("asked_at_first_mail", "1")
             oid = getattr(self.world, "owner_id", None)
             subj = re.sub(r"\s+", " ", str(ev.get("subject") or "a request"))[:80]
-            q = (f"A prospect just wrote to us (subject: {subj}). Before I reply and commit anything: is there "
-                 "anything about prices, discounts, pilot start dates or this kind of request that isn't written down?")
+            said = re.sub(r"\s+", " ", str(ev.get("text") or ""))[:160]
+            q = (f"A prospect just wrote to us (subject: {subj})" + (f", saying: \"{said}\"" if said else "") +
+                 ". Before I reply and commit anything: how do you want this handled, and is there anything about "
+                 "prices, discounts, pilot start dates or this kind of request that isn't written down?")
             # the owner only: the owner's people were asked at the start, and asking them the same thing
             # again tells nobody anything new (and every question is a slow round trip)
             self._ask_async([p for p in [oid] if p], q, "first-mail")
