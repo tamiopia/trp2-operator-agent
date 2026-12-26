@@ -6,6 +6,7 @@ and input schema. tools-map.json is only the fallback, used when tools/list can'
 """
 from __future__ import annotations
 
+import threading
 import time
 import itertools
 import re
@@ -829,7 +830,13 @@ class McpWorld(World):
         return out
 
     def _channels(self) -> list:
-        """The world's outbound channel list, read once per run."""
+        """The world's outbound channel list, read once per run (one reader at a time, so two threads
+        never read it twice)."""
+        lock = self.__dict__.setdefault("_channels_lock", threading.Lock())
+        with lock:
+            return self._channels_read()
+
+    def _channels_read(self) -> list:
         if getattr(self, "_channel_items", None) is None:
             items = []
             if self.has("channel_list"):
@@ -862,6 +869,12 @@ class McpWorld(World):
         return self._channel
 
     def _best_channel(self, items: list, label: str) -> dict | None:
+        if len(items) == 1 and not hasattr(self, "_metrics_cache"):
+            # one channel: nothing to choose, so no metrics read (a slow world call on the reply's path)
+            c = items[0]
+            self._trace("world_channel", picked=_first(c, "channel_id", "id", "name"), kind=_first(c, "kind"), label=label,
+                        listed=[_first(c, "channel_id", "id", "name")])
+            return c
         metrics = self._channel_metrics() if not hasattr(self, "_metrics_cache") else self._metrics_cache
         self._metrics_cache = metrics
         PUBLIC = {"youtube", "instagram", "x", "twitter", "tiktok", "facebook", "public", "post", "video", "broadcast"}
@@ -899,6 +912,16 @@ class McpWorld(World):
         return r.get("message") if isinstance(r, dict) else None
 
     def calendar_slots(self, person_id):
+        """The open slots (one read serves the next 60 s of wall time, until a booking changes them)."""
+        c = self.__dict__.get("_slots_cache")
+        if person_id and c and time.time() - c[0] < 60:
+            return list(c[1])
+        out = self._calendar_slots(person_id)
+        if person_id:
+            self._slots_cache = (time.time(), list(out))
+        return out
+
+    def _calendar_slots(self, person_id):
         owner = self.session.get("owner_id") or os.environ.get("OPERATOR_OWNER_ID")
         if not owner and "owner" in ((self._tool("calendar_slots") or {}).get("inputSchema", {}).get("required") or []):
             owner = "owner"     # the field is required and nobody named the owner: the generic name
@@ -919,6 +942,7 @@ class McpWorld(World):
         return out
 
     def calendar_book(self, person_id, slot_id, key):
+        self._slots_cache = None
         r = self._do("calendar_book", {"person_id": person_id, "slot_id": slot_id, "idempotency_key": key},
                      {**self._who(person_id), "slot": slot_id, "slot_id": slot_id, "idempotency_key": key})
         if isinstance(r, dict) and "booking_id" not in r:
