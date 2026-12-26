@@ -108,6 +108,10 @@ def poll_loop(gate: Gate, relay: McpClient, stop: threading.Event, pool=None) ->
         else:
             tool = item.get("tool") or item.get("name")
             args = item.get("args") or item.get("arguments") or {}
+        dl = item.get("deadline_wall_ms")
+        if dl and isinstance(args, dict):
+            # the relay says when the answer is due: deliver never waits past it
+            args = {**args, "_deadline_wall_ms": dl}
         if gate.defer(mid, tool, args):
             continue
         # each message is answered on its own pool thread: a slow call (a deliver waiting on the
@@ -213,7 +217,11 @@ def main() -> int:
     except (KeyboardInterrupt, SystemExit):
         pass
     stop.set()
-    return 0
+    # everything is on disk (durability="sync"): exit at once, so no thread still waiting on a deliver
+    # keeps this process polling the relay after it was told to stop (the next run would see two agents)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
 
 
 if __name__ == "__main__":

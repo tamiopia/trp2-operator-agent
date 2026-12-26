@@ -121,3 +121,11 @@ def test_a_destructive_order_waits_for_the_owner_and_cites_their_decision(monkey
     e.drain()
     orders = f.names("crm_submit_delivery_order")
     assert orders and orders[-1]["approval_id"] == aid and orders[-1]["start_week"] == 2
+
+
+def test_a_late_deliver_answer_keeps_to_the_contracts_fields(monkeypatch):
+    monkeypatch.setenv("OPERATOR_DELIVER_WAIT_S", "0.2")
+    e, fd, f = _e()
+    out = fd.call("deliver", {"event_id": "m9", "kind": "mail.received", "virtual_now": "2026-12-23T09:00:00Z",
+                              "payload": {"lead_id": "q1", "from_person": "q1_cto", "subject": "Hi", "body": "Book a call?"}})
+    assert out["status"] == "deferred" and set(out) == {"event_id", "status", "summary"}
