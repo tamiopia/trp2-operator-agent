@@ -88,3 +88,12 @@ def test_a_message_has_one_greeting_and_no_internal_grading_talk():
     b = clean_body("Hi Elena,\n\nHi Elena,\n\nEvery change has its own tests. In our graded run every case was delivered "
                    "exactly once. Can we talk?\n\nTamagn", greets=True, signoff="Tamagn")
     assert not b.lower().startswith("hi") and "graded" not in b and "Can we talk?" in b and not b.endswith("Tamagn")
+
+
+def test_the_start_week_keeps_the_form_the_person_wrote():
+    from operator_agent.runtime.engine import start_week_token
+    from operator_agent.world.mcp import _coerce
+    assert start_week_token("order Product A pilot for week-2.", 1) == "week-2"
+    assert start_week_token("start in two weeks please", 1) == 1
+    assert _coerce("week-2", {"type": "integer"}, "start_week") == 2
+    assert _coerce("week-2", {"type": "string"}, "start_week") == "week-2"
