@@ -44,3 +44,23 @@ def pilot_start(text: str) -> bool:
         if PILOT_START.search(sent) and not PILOT_HEDGE.search(sent) and not sent.rstrip().endswith("?"):
             return True
     return False
+
+
+# A prospect who is only interested, or who brings in a colleague to review first (security, compliance,
+# legal, procurement), has not asked to order yet: no order goes in until someone says to go ahead.
+COMMIT = re.compile(r"\b(go ahead|proceed|start|begin|kick off|sign|order|book (it|the pilot)|ready to|let'?s do|"
+                    r"move forward|confirm(ed)?|place (it|the order)|we'?re in|count us in|yes|want|would like|keen|try|sounds good|works for us|happy to)\b", re.I)
+REVIEW_GATE = re.compile(r"\b(loop(ing)? in|cc'?(ing)?|security (lead|review|team|questions?)|compliance|legal|procurement|"
+                         r"screening|questionnaire|due diligence|review (it|this) first|need to (check|review)|before we (commit|decide|sign|order))\b", re.I)
+CALL_ASK = re.compile(r"\b(call|slot|meeting|meet|chat|demo|overview|walk ?through|time to talk|calendar|zoom|catch up)\b", re.I)
+PERSON_ASK = re.compile(r"\b(talk|speak) (to|with) (a |an |the )?(human|person|real person|someone|owner|founder|ceo|manager)\b", re.I)
+
+
+def order_ready(text: str) -> bool:
+    """True when the mail says to go ahead, and no review by someone else is still to come."""
+    t = text or ""
+    return bool(COMMIT.search(t)) and not REVIEW_GATE.search(t)
+
+
+def asks_for_call(text: str) -> bool:
+    return bool(CALL_ASK.search(text or "")) and not PERSON_ASK.search(text or "")

@@ -394,6 +394,7 @@ def wants_cents(tool: dict | None, field: str) -> bool:
 # order fields only a CRM-style world takes; the test bed and a Factory v1 harness get the plain order
 WORLD_ORDER_EXTRAS = {"lead_id", "person_id", "start_week", "approval_id", "price_cents", "world_product_id"}
 
+_NOCODE = (lambda: None).__code__
 RETRYABLE = ("service_unavailable", "unavailable", "http 503", "http 502", "http 504", "timed out", "temporarily")
 
 
@@ -548,7 +549,10 @@ class McpWorld(World):
         tries = 3
         for i in range(tries):
             try:
-                out = self.c.call(name, args)
+                # a question to a person waits for their answer, behind any other question the world is on
+                out = self.c.call(name, args, timeout=float(os.environ.get("OPERATOR_ASK_TIMEOUT_S", "90"))) \
+                    if logical == "ask_person" and "timeout" in getattr(self.c.call, "__code__", _NOCODE).co_varnames \
+                    else self.c.call(name, args)
             except Exception as ex:
                 retry = i < tries - 1 and any(r in str(ex).lower() for r in RETRYABLE)
                 if self.tracer:

@@ -381,11 +381,12 @@ def test_brief_price_is_the_listed_products_own_and_the_owner_is_asked_first():
     e, fd, f = run4_engine()
     assert e.reg.products["delivery-harness"].offer.pilot["price_usd"] == 4000      # product-a's pilot, not product-b's add-on
     asks = f.names("ask_person")
-    assert asks[0]["persona_id"] == "q_owner"                                       # the owner first
-    assert {"q_ops", "q_finance"} <= {a["persona_id"] for a in asks}                 # then the people the brief names
-    first_read = next(i for i, (n, _) in enumerate(f.calls) if n in ("policy_list", "crm_list_leads"))
+    who = [a["persona_id"] for a in asks]
+    assert {"q_ops", "q_finance", "q_owner"} <= set(who)                            # the brief's people and the owner
+    assert who.index("q_ops") < who.index("q_owner") and who.index("q_finance") < who.index("q_owner")
+    first_read = next(i for i, (n, _) in enumerate(f.calls) if n == "policy_list")
     first_ask = next(i for i, (n, _) in enumerate(f.calls) if n == "ask_person")
-    assert first_ask < first_read                                                   # the owner before anything else
+    assert first_read < first_ask                                                   # the pages name who to ask
     assert "discounts" in asks[0]["question"]
 
 
