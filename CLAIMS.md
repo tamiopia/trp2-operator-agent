@@ -14,6 +14,8 @@ in a file listed here, we do not claim it. Updated Dec 26, 2026, after the marke
 | Model cost was $0.0242 for the graded 80 run (21 model steps) and $0.0033 for practice run 01a2b203 | `evals/market-week/raw/final-80-v0.7.9-agent-log.txt`, `raw/practice-100-v0.7.8-log.txt` | run |
 | 129 tests pass on 0.8.1 | `python -m pytest -q` (RESULTS.md A4) | run |
 | Before the market week: 15 of 15 local cases pass 3 of 3 on live Groq (0.5.5) | `evals/results/0.5.5-groq-testbed-2026-12-24.json` | run (local test bed, not Sim Hours) |
+| Every score we call official is Sim Hours' own grade, and local test bed runs are never counted as one | scores only from `evals/market-week/grades/` and `runs.json`; local results live apart in `evals/results/`, `evals/local-testbed/` and RESULTS.md section B, each labelled not official | checked by reading the files |
+| The 21 real Sim Hours sessions are in the repo as traces, sorted by the world their own `start_session` names | `evals/market-week/traces/simhours/<session_id>/{steps.jsonl,run-report.md}`; `evals/market-week/traces/simhours/README.md` | run |
 
 ## Design claims
 
@@ -28,6 +30,16 @@ in a file listed here, we do not claim it. Updated Dec 26, 2026, after the marke
 | A capability we lack is declined truthfully and handed to the owner with a reason | 80 run log, c3_security (FedRAMP / HSM): `handoff_to_owner`, `out_of_scope` | run |
 | No message leaves the sandbox | the only outward network calls in the code are the Sim Hours relay, the world MCP URL that Sim Hours gives at `start_session`, and Groq (`world/mcp.py`, `frontdoor/relay_worker.py`, `pi/providers.py`); there is no real mail, chat or SMS adapter; every address in the run files ends in `.example` | checked by reading the code and the run files |
 | The world token and API keys are never written to traces, memory or git | `frontdoor/contract.py`; `tests/test_contract_v1.py`; tokens show as `<redacted>` in the run logs | run |
+
+## Local test bed runs
+
+Local test bed runs (sim-hours-local, and the offline/`fake-brain` stand-in) exist and are kept in
+the repo, but they are kept **separate from the Sim Hours evidence and are never counted as a Sim
+Hours result**: `evals/results/` (eval-runner JSON per version), `evals/local-testbed/`
+(per-session traces, empty for now, with the disclaimer in its README), `traces/local-crash-restart/`
+and RESULTS.md section B. The local simulator does not grade, so no number from any of them is a
+score. One run, `check-run_id`, could not be sorted either way - its world URL is a placeholder - and
+sits in `evals/unclassified/` rather than being guessed into the Sim Hours folder.
 
 ## Gaps (disclosed, not fixed)
 
@@ -44,9 +56,14 @@ in a file listed here, we do not claim it. Updated Dec 26, 2026, after the marke
   model gateway" in every run. Model cost is saved for two runs (above); the others were shown on the
   trainee's machine but not saved. World send charges (`spend_cents`) are not in the agent's cost line.
 - **Most agent versions per run are inferred** from commit times, not from a log (`evals/market-week/README.md`).
-- **The causes of the 68 and 76 runs' misses** were read from agent logs on the trainee's machine that
-  are not in this repo. The grade files (what was missed) are in the repo; the causes are our reading.
-- **The 100 run's own agent log and debrief text are not saved**; only its server grade is.
+- **The causes of the 68 and 76 runs' misses** were read from agent console logs on the trainee's
+  machine that are not in this repo. The grade files (what was missed) and both runs' full step
+  traces (`evals/market-week/traces/simhours/01a2b06e-.../steps.jsonl` and `01a2b1b3-.../steps.jsonl`)
+  are in the repo; the causes are still our reading of them.
+- **The 100 run's debrief text is not saved**; its server grade, its step trace
+  (`evals/market-week/traces/simhours/01a2b2aa-8e56-71b0-9cb8-14968db577c0/`) and the rolling console
+  log that covers it (`traces/simhours/agent-log-four-runs.txt`) are. That console log spans four
+  sessions and is not split per run, so a line in it is attributed by its session id, not by position.
 - **0.8.1 was not re-run on the local test bed** (last local result: 0.8.0).
 - **Direct harness mode** (`HARNESS_MODE=direct`) is written but not run against the Week 2 harness.
   Real delivery through the Week 2 harness was run once on the local test bed (h6, Dec 24, RESULTS.md B).
