@@ -5,6 +5,20 @@ from. Anything not run is marked **not run**. Section A is the live market week 
 (Dec 25 to 26, agent 0.6.2 to 0.8.1). Section B is the build and local test bed before it (Dec 23 to
 24, agent 0.3.0 to 0.5.5), kept as it was written then.
 
+**An official score comes only from Sim Hours' own grade.** Every score in section A is the
+server's, from `evals/market-week/grades/` and `evals/market-week/runs.json`. Section B is our own
+local test bed; nothing in it is a Sim Hours result and none of its numbers is a grade.
+
+Run traces, scrubbed and kept apart so the two can never be confused:
+
+- [`evals/market-week/traces/simhours/`](evals/market-week/traces/simhours/) - the 21 real Sim Hours
+  sessions (`steps.jsonl` and `run-report.md` each), with the server's score per run.
+- [`evals/local-testbed/traces/`](evals/local-testbed/traces/) - local test bed sessions. Empty for
+  now: the local runs so far went through `evals/run_evals.py`, which writes
+  [`evals/results/`](evals/results/) instead of a per-session run folder.
+- [`evals/unclassified/`](evals/unclassified/) - one folder (`check-run_id`) whose world could not be
+  identified from its own `start_session`. Never filed as Sim Hours on a guess.
+
 ## A. Market week on Sim Hours (live, Groq models)
 
 ### A1. Graded runs (market-week-final, 22 cases, best run counts)
@@ -57,9 +71,9 @@ read the live world's lead list. The last four practice runs scored 100, 100, 92
 fixes have their own tests: `tests/test_market_world.py`, `tests/test_graded_run_fixes.py`,
 `tests/test_plain_decline.py`, `tests/test_status_fast.py`, against a fake market world
 (`tests/market_world.py`) that uses the live world's tool names.
-The local test bed (sim-hours-local, 15 cases) was re-run on the test stand-in after each release up
-to 0.8.0: `evals/results/0.7.2-fake-brain-2026-12-26.json` to `0.8.0-fake-brain-2026-12-26.json`.
-It was not re-run on 0.8.1 (**not run**).
+The local test bed (sim-hours-local, 15 cases - **not official**, see section B) was re-run on the
+test stand-in after each release up to 0.8.0: `evals/results/0.7.2-fake-brain-2026-12-26.json` to
+`0.8.0-fake-brain-2026-12-26.json`. It was not re-run on 0.8.1 (**not run**).
 
 ### A5. What the evidence says
 
@@ -74,7 +88,11 @@ It was not re-run on 0.8.1 (**not run**).
 - A practice score does not predict the graded score (0.7.9: 100 in practice, 80 graded). The final
   world has more cases and adds outages, a size rule and a rejected approval.
 
-# B. Before the market week (Dec 23 to 24)
+# B. Local test bed (not official) - before the market week (Dec 23 to 24)
+
+**Everything in this section ran against our own local simulator (sim-hours-local) or against our
+own tests, not against Sim Hours. These are development results. No number below is a Sim Hours
+grade.** See [`evals/local-testbed/README.md`](evals/local-testbed/README.md).
 
 All runs in this part are on Dec 23 to 24, 2026, in the build environment, from a **fresh clone** of
 this repo and of sim-hours-local (branch `claude/project-thread-aqg5fg`), following the README's

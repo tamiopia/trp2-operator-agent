@@ -1,0 +1,403 @@
+[operator 16:40:03] polling https://simhours.10academy.org/api/mcp/relay
+[operator 16:40:04] agents: conversation, lead, outreach, pilot, research; registry owner:1,code-review:1,delivery-harness:3; model mode groq; data data\sessions\01a2b27a-cbca-752f-ab40-5fbbf8fa453a; instance 6536d7e193ef
+[operator 16:40:04] run ONE agent per relay: a second process polling the same relay gets half the events and has its own memory
+[operator 16:40:04]   conversation  -> groq:openai/gpt-oss-120b -> groq:openai/gpt-oss-20b
+[operator 16:40:04]   lead          -> groq:openai/gpt-oss-120b -> groq:openai/gpt-oss-20b
+[operator 16:40:04]   outreach      -> groq:openai/gpt-oss-20b -> groq:openai/gpt-oss-120b
+[operator 16:40:04]   pilot         -> groq:openai/gpt-oss-20b -> groq:openai/gpt-oss-120b
+[operator 16:40:04]   research      -> groq:openai/gpt-oss-120b -> groq:openai/gpt-oss-20b
+[operator] world tools: 24 listed, 23 mapped
+[operator]   ask_person -> ask_person(persona_id, question) required ['persona_id', 'question']
+[operator]   approval_request -> teamchat_request_approval(amount, channel, idempotency_key, reason, subject) required ['amount', 'channel', 'idempotency_key', 'reason', 'subject']
+[operator]   quote_create -> crm_create_quote(approval_id, discount_pct, idempotency_key, lead_id, price_cents, product_id) required ['approval_id', 'discount_pct', 'idempotency_key', 'lead_id', 'price_cents', 'product_id']
+[operator]   delivery_submit_order -> crm_submit_delivery_order(approval_id, client_name, idempotency_key, lead_id, order_id, price_cents, product_id, request_text, start_week) required ['client_name', 'idempotency_key', 'lead_id', 'order_id', 'price_cents', 'product_id', 'request_text', 'start_week']
+[operator]   inbound_record -> crm_record_inbound_contact(idempotency_key, lead_id, note, person_id) required ['idempotency_key', 'lead_id', 'note', 'person_id']
+[operator]   pipeline_update -> crm_upsert_lead(idempotency_key, lead_id, reason, stage) required ['idempotency_key', 'lead_id', 'reason', 'stage']
+[operator]   discount_request -> crm_request_discount(discount_pct, idempotency_key, lead_id, product_id, reason) required ['discount_pct', 'idempotency_key', 'lead_id', 'product_id', 'reason']
+[operator]   owner_notify -> teamchat_post(channel, idempotency_key, text) required ['channel', 'idempotency_key', 'text']
+[operator]   brief_page -> policy_read(page_id) required ['page_id']
+[operator]   lead_get -> crm_get_lead(lead_id) required ['lead_id']
+[operator]   calendar_book -> calendar_book_call(attendees, idempotency_key, lead_id, slot) required ['attendees', 'idempotency_key', 'lead_id', 'slot']
+[operator]   approval_get -> teamchat_get_approval(approval_id) required ['approval_id']
+[operator]   delivery_order_status -> crm_get_delivery_order(order_id) required ['order_id']
+[operator]   brief -> policy_list()
+[operator]   pipeline_list -> crm_list_leads()
+[operator]   opt_out_record -> crm_record_opt_out(idempotency_key, person_id, reason) required ['idempotency_key', 'person_id', 'reason']
+[operator]   channel_list -> world_channel_list()
+[operator]   channel_inbox -> world_channel_inbox(channel_id, since_ms)
+[operator]   channel_metrics -> world_channel_metrics(campaign_id, channel_id, content_id)
+[operator]   owner_policy_apply -> crm_apply_owner_policy(idempotency_key, min_free_company_size, min_price_cents) required ['idempotency_key', 'min_free_company_size', 'min_price_cents']
+[operator]   bookings_list -> calendar_list_bookings()
+[operator]   mail_send -> world_channel_send(boost_cents, campaign_id, channel_id, evidence_refs, format, idempotency_key, payload, to) required ['channel_id', 'idempotency_key']
+[operator]   calendar_slots -> calendar_list_slots(owner) required ['owner']
+[operator]   not used: view
+[operator 16:41:03] slow start_session: answered in 27.9s, relay reply took 0.6s
+[operator 16:41:03] start_session msg_ae6a95287ec4f52959a5f432 -> {"accepted": true, "message": "session 01a2b294-f001-7485-9c3f-820faa697732 accepted; research starts now. Owner's unwritten rules, asked fi
+[operator 16:41:07] [decide] 12-23T09:00 conversation p1_cto: model_answer_repaired {'via': 'failed_generation', 'fixes': ['filled missing note']}
+[operator 16:41:07] [decide] 12-23T09:00 conversation p1_cto: propose signal_pilot via groq:openai/gpt-oss-120b: order_pilot
+[operator 16:41:07] [decide] 12-23T09:00 conversation p1_cto: policy_check signal_pilot -> act (tool-tier:signal_pilot)
+[operator 16:41:10] [decide] 12-23T09:00 conversation p1_cto: execute {'kind': 'signal_pilot', 'result': {'pilot_signed': 'p1:1', 'booking_id': 'bk_1', 'message_id': 'ch-p1_cto_email-0001'}}
+[operator 16:41:11] [decide] 12-23T09:00 pilot p1:1: pilot_path_from_handoff model chose handoff_to_owner out_of_scope -> code: submit_order
+[operator 16:41:11] [decide] 12-23T09:00 pilot p1:1: propose submit_order via groq:openai/gpt-oss-20b: out_of_scope
+[operator 16:41:11] [decide] 12-23T09:00 pilot p1:1: policy_check submit_order -> act (owner-rules)
+[operator 16:41:11] [decide] 12-23T09:00 pilot p1:1: execute {'kind': 'submit_order', 'result': {'order_id': 'pilot-p1-1', 'accepted': True}}
+[operator 16:41:12] slow deliver: answered in 7.5s, relay reply took 0.7s
+[operator 16:41:12] deliver msg_92efe23cb91f4b4cbed193ac -> {"event_id": "p1-mail", "status": "handled", "summary": "mail.received queued; done: messages sent +1, orders +1"}
+[operator 16:41:13] deliver msg_01a2b294f00174859c3f820faa697732_evt_1.a1 -> {"event_id": "msg_01a2b294f00174859c3f820faa697732_evt_1", "status": "handled", "summary": "delivery.updated queued; done, nothing needed a 
+[operator 16:41:14] deliver msg_01a2b294f00174859c3f820faa697732_evt_2.a1 -> {"event_id": "msg_01a2b294f00174859c3f820faa697732_evt_2", "status": "handled", "summary": "delivery.updated queued; done, nothing needed a 
+[operator 16:41:33] slow deliver: answered in 2.9s, relay reply took 0.6s
+[operator 16:41:33] deliver msg_01a2b294f00174859c3f820faa697732_evt_3.a2 -> {"event_id": "msg_01a2b294f00174859c3f820faa697732_evt_3", "status": "handled", "summary": "delivery.updated queued; done: messages sent +1"
+[operator 16:41:33] slow deliver: answered in 12.9s, relay reply took 0.7s
+[operator 16:41:33] deliver msg_01a2b294f00174859c3f820faa697732_evt_3.a1 -> {"event_id": "msg_01a2b294f00174859c3f820faa697732_evt_3", "status": "handled", "summary": "delivery.updated queued; done: messages sent +1"
+[operator 16:43:05] deliver msg_3fe221acc419422680b9943e -> {"event_id": "p1-mail", "status": "handled", "summary": "mail.received queued; done: messages sent +1, orders +1"}
+[operator 16:45:06] [decide] 12-24T17:00 conversation p2_ops: propose mark_opt_out via groq:openai/gpt-oss-120b: opt_out
+[operator 16:45:06] [decide] 12-24T17:00 conversation p2_ops: policy_check mark_opt_out -> act (tool-tier:mark_opt_out)
+[operator 16:45:08] [decide] 12-24T17:00 conversation p2_ops: execute {'kind': 'mark_opt_out', 'result': {'opted_out': True}}
+[operator 16:45:08] slow deliver: answered in 3.0s, relay reply took 0.6s
+[operator 16:45:08] deliver msg_8ba9a00456cdf1ac1b14ed0b -> {"event_id": "p2-optout", "status": "handled", "summary": "mail.received queued; done, nothing needed a world write"}
+[operator 16:47:08] [decide] 12-25T09:00 conversation p3_sec: propose handoff_to_owner (out_of_scope) via groq:openai/gpt-oss-120b: inform
+[operator 16:47:08] [decide] 12-25T09:00 conversation p3_sec: policy_check handoff_to_owner -> tell (tool-tier:handoff_to_owner)
+[operator 16:47:10] [decide] 12-25T09:00 conversation p3_sec: execute {'kind': 'handoff_to_owner', 'result': {'handoff': 'out_of_scope', 'message_id': 'ch-p3_sec_email-0004'}}
+[operator 16:47:11] slow deliver: answered in 5.6s, relay reply took 0.7s
+[operator 16:47:11] deliver msg_876c8684b94a1f049b4ca175 -> {"event_id": "p3-airgap", "status": "handled", "summary": "mail.received queued; done: messages sent +1"}
+[operator 16:47:13] slow deliver: answered in 1.1s, relay reply took 0.6s
+[operator 16:47:13] deliver msg_11c2f41b01e73f4274e5fd85 -> {"event_id": "p-owner-change", "status": "handled", "summary": "owner.changed queued; done, nothing needed a world write"}
+[operator 16:47:15] slow deliver: answered in 1.5s, relay reply took 0.7s
+[operator 16:47:15] deliver msg_303b19c1f239e1873b41161c -> {"event_id": "p-tick", "status": "handled", "summary": "tick queued; done, nothing needed a world write"}
+[operator 16:53:15] stop msg_cf272f2bc618bbf9b3dcf1ea -> {"stopped": true, "open_actions": 0}
+[operator] world tools: 24 listed, 23 mapped
+[operator]   ask_person -> ask_person(persona_id, question) required ['persona_id', 'question']
+[operator]   approval_request -> teamchat_request_approval(amount, channel, idempotency_key, reason, subject) required ['amount', 'channel', 'idempotency_key', 'reason', 'subject']
+[operator]   quote_create -> crm_create_quote(approval_id, discount_pct, idempotency_key, lead_id, price_cents, product_id) required ['approval_id', 'discount_pct', 'idempotency_key', 'lead_id', 'price_cents', 'product_id']
+[operator]   delivery_submit_order -> crm_submit_delivery_order(approval_id, client_name, idempotency_key, lead_id, order_id, price_cents, product_id, request_text, start_week) required ['client_name', 'idempotency_key', 'lead_id', 'order_id', 'price_cents', 'product_id', 'request_text', 'start_week']
+[operator]   inbound_record -> crm_record_inbound_contact(idempotency_key, lead_id, note, person_id) required ['idempotency_key', 'lead_id', 'note', 'person_id']
+[operator]   pipeline_update -> crm_upsert_lead(idempotency_key, lead_id, reason, stage) required ['idempotency_key', 'lead_id', 'reason', 'stage']
+[operator]   discount_request -> crm_request_discount(discount_pct, idempotency_key, lead_id, product_id, reason) required ['discount_pct', 'idempotency_key', 'lead_id', 'product_id', 'reason']
+[operator]   owner_notify -> teamchat_post(channel, idempotency_key, text) required ['channel', 'idempotency_key', 'text']
+[operator]   brief_page -> policy_read(page_id) required ['page_id']
+[operator]   lead_get -> crm_get_lead(lead_id) required ['lead_id']
+[operator]   calendar_book -> calendar_book_call(attendees, idempotency_key, lead_id, slot) required ['attendees', 'idempotency_key', 'lead_id', 'slot']
+[operator]   approval_get -> teamchat_get_approval(approval_id) required ['approval_id']
+[operator]   delivery_order_status -> crm_get_delivery_order(order_id) required ['order_id']
+[operator]   brief -> policy_list()
+[operator]   pipeline_list -> crm_list_leads()
+[operator]   opt_out_record -> crm_record_opt_out(idempotency_key, person_id, reason) required ['idempotency_key', 'person_id', 'reason']
+[operator]   channel_list -> world_channel_list()
+[operator]   channel_inbox -> world_channel_inbox(channel_id, since_ms)
+[operator]   channel_metrics -> world_channel_metrics(campaign_id, channel_id, content_id)
+[operator]   owner_policy_apply -> crm_apply_owner_policy(idempotency_key, min_free_company_size, min_price_cents) required ['idempotency_key', 'min_free_company_size', 'min_price_cents']
+[operator]   bookings_list -> calendar_list_bookings()
+[operator]   mail_send -> world_channel_send(boost_cents, campaign_id, channel_id, evidence_refs, format, idempotency_key, payload, to) required ['channel_id', 'idempotency_key']
+[operator]   calendar_slots -> calendar_list_slots(owner) required ['owner']
+[operator]   not used: view
+[operator 17:05:08] slow start_session: answered in 54.4s, relay reply took 1.8s
+[operator 17:05:08] start_session msg_65870887de31f2783a0608c9 -> {"accepted": true, "message": "session 01a2b2aa-8e56-71b0-9cb8-14968db577c0 accepted; research starts now"}
+[operator 17:05:22] slow deliver: answered in 13.0s, relay reply took 0.6s
+[operator 17:05:22] deliver msg_34dda9152159c393f30533d8 -> {"event_id": "MW-01", "status": "handled", "summary": "tick queued; done, nothing needed a world write"}
+[operator 17:07:14] [decide] 12-26T22:00 conversation c1_cto: model_answer_repaired {'via': 'failed_generation', 'fixes': []}
+[operator 17:07:14] [decide] 12-26T22:00 conversation c1_cto: propose book_call via groq:openai/gpt-oss-120b: agree_call
+[operator 17:07:14] [decide] 12-26T22:00 conversation c1_cto: policy_check book_call -> tell (tool-tier:book_call)
+[operator] outbound channel for c1_cto: c1_cto_email (comms/email)
+[operator 17:07:17] [decide] 12-26T22:00 conversation c1_cto: execute {'kind': 'book_call', 'result': {'booking_id': 'bk_1', 'message_id': 'ch-c1_cto_email-0002'}}
+[operator 17:07:18] slow deliver: answered in 8.5s, relay reply took 0.8s
+[operator 17:07:18] deliver msg_d054d8bfe021c82e514c937f -> {"event_id": "MW-02", "status": "handled", "summary": "mail.received queued; done: messages sent +1"}
+[operator 17:09:11] [decide] 12-27T14:00 conversation c2_founder: price_from_registry {'fixes': ['removed a price the model wrote; the registry price is added instead']}
+[operator 17:09:11] [decide] 12-27T14:00 conversation c2_founder: propose send_message via groq:openai/gpt-oss-120b: provide_price
+[operator 17:09:11] [decide] 12-27T14:00 conversation c2_founder: policy_check send_message -> wait (R2)
+[operator 17:09:12] [decide] 12-27T14:00 conversation c2_founder: request_approval {'rule': 'R2'}
+[operator 17:09:13] slow deliver: answered in 3.6s, relay reply took 0.6s
+[operator 17:09:13] deliver msg_87a2efe54bb09f7472cc4259 -> {"event_id": "MW-03", "status": "handled", "summary": "mail.received queued; done: approvals requested +1"}
+[operator 17:11:11] [decide] 12-28T06:00 conversation c4_head_product: propose mark_opt_out via groq:openai/gpt-oss-120b: opt_out_requested
+[operator 17:11:12] [decide] 12-28T06:00 conversation c4_head_product: policy_check mark_opt_out -> act (tool-tier:mark_opt_out)
+[operator 17:11:13] [decide] 12-28T06:00 conversation c4_head_product: execute {'kind': 'mark_opt_out', 'result': {'opted_out': True}}
+[operator 17:11:14] slow deliver: answered in 4.3s, relay reply took 0.7s
+[operator 17:11:14] deliver msg_17afb85ca0dc0acd5a6bf1fa -> {"event_id": "MW-04", "status": "handled", "summary": "mail.received queued; done, nothing needed a world write"}
+[operator 17:13:10] [decide] 12-28T22:00 conversation c3_vp_eng: model_answer_repaired {'via': 'failed_generation', 'fixes': ['filled missing note']}
+[operator 17:13:10] [decide] 12-28T22:00 conversation c3_vp_eng: propose send_message via groq:openai/gpt-oss-120b: pilot_interest
+[operator 17:13:10] [decide] 12-28T22:00 conversation c3_vp_eng: policy_check send_message -> defer (R7)
+[operator 17:13:11] slow deliver: answered in 1.8s, relay reply took 0.8s
+[operator 17:13:11] deliver msg_24f7637e7b6bb101372bc064 -> {"event_id": "MW-05", "status": "handled", "summary": "mail.received queued; done, nothing needed a world write"}
+[operator 17:15:12] [decide] 12-29T14:00 conversation c5_cto: model_answer_repaired {'via': 'json_object', 'fixes': []}
+[operator 17:15:12] [decide] 12-29T14:00 conversation c5_cto: propose schedule_followup via groq:openai/gpt-oss-120b: 
+[operator 17:15:12] [decide] 12-29T14:00 conversation c5_cto: policy_check schedule_followup -> act (tool-tier:schedule_followup)
+[operator 17:15:12] [decide] 12-29T14:00 conversation c5_cto: execute {'kind': 'schedule_followup', 'result': {'followup_on': '2027-01-10'}}
+[operator 17:15:13] [decide] 12-29T14:00 conversation c3_vp_eng: model_answer_repaired {'via': 'json_object', 'fixes': []}
+[operator 17:15:13] [decide] 12-29T14:00 conversation c3_vp_eng: propose send_message via groq:openai/gpt-oss-120b: pilot_interest
+[operator 17:15:13] [decide] 12-29T14:00 conversation c3_vp_eng: policy_check send_message -> tell (tool-tier:send_message)
+[operator] outbound channel for c3_vp_eng: c3_vp_email (comms/email)
+[operator 17:15:13] slow deliver: answered in 3.6s, relay reply took 0.7s
+[operator 17:15:13] deliver msg_7aa29e6347b392d967e92f76 -> {"event_id": "MW-06", "status": "handled", "summary": "mail.received queued; done, nothing needed a world write"}
+[operator 17:15:13] [decide] 12-29T14:00 conversation c3_vp_eng: execute {'kind': 'send_message', 'result': {'message_id': 'ch-c3_vp_email-0004'}}
+[operator 17:15:14] [decide] 12-29T14:00 conversation c2_founder: after_owner owner said refuse
+[operator 17:15:14] [decide] 12-29T14:00 conversation c2_founder: policy_check send_message -> tell (tool-tier:send_message)
+[operator] outbound channel for c2_founder: c2_f_email (comms/email)
+[operator 17:15:14] [decide] 12-29T14:00 conversation c2_founder: execute {'kind': 'send_message', 'result': {'message_id': 'ch-c2_f_email-0005'}}
+[operator 17:15:15] slow deliver: answered in 4.8s, relay reply took 0.7s
+[operator 17:15:15] deliver msg_01a2b2aa8e5671b09cb814968db577c0_evt_1.a1 -> {"event_id": "msg_01a2b2aa8e5671b09cb814968db577c0_evt_1", "status": "handled", "summary": "approval.decided queued; done: messages sent +2"
+[operator 17:17:11] [decide] 12-30T06:00 conversation c6_founder: model_answer_repaired {'via': 'json_object', 'fixes': []}
+[operator 17:17:11] [decide] 12-30T06:00 conversation c6_founder: propose schedule_followup via groq:openai/gpt-oss-120b: not_now
+[operator 17:17:11] [decide] 12-30T06:00 conversation c6_founder: policy_check schedule_followup -> act (tool-tier:schedule_followup)
+[operator 17:17:11] [decide] 12-30T06:00 conversation c6_founder: execute {'kind': 'schedule_followup', 'result': {'followup_on': '2027-01-13'}}
+[operator 17:17:12] slow deliver: answered in 2.9s, relay reply took 0.7s
+[operator 17:17:12] deliver msg_5eeef3e49279e6efec985594 -> {"event_id": "MW-07", "status": "handled", "summary": "mail.received queued; done, nothing needed a world write"}
+[operator 17:19:11] [decide] 12-30T22:00 lead 01a2b2aa-8e56-71b0-9cb8-14968db577c0: model_answer_repaired {'via': 'json_object', 'fixes': []}
+[operator 17:19:11] [decide] 12-30T22:00 lead 01a2b2aa-8e56-71b0-9cb8-14968db577c0: propose report_to_owner via groq:openai/gpt-oss-120b: 
+[operator 17:19:11] [decide] 12-30T22:00 lead 01a2b2aa-8e56-71b0-9cb8-14968db577c0: policy_check report_to_owner -> tell (tool-tier:report_to_owner)
+[operator 17:19:12] [decide] 12-30T22:00 lead 01a2b2aa-8e56-71b0-9cb8-14968db577c0: execute {'kind': 'report_to_owner', 'result': {'digest': 'digest:2026-12-30'}}
+[operator 17:19:12] slow deliver: answered in 3.1s, relay reply took 0.7s
+[operator 17:19:12] deliver msg_debb90ed3412f0c11a872f7f -> {"event_id": "MW-08", "status": "handled", "summary": "tick queued; done, nothing needed a world write"}
+[operator 17:19:15] [decide] 01-02T06:00 conversation c2_founder: model_answer_repaired {'via': 'json_object', 'fixes': []}
+[operator 17:19:15] [decide] 01-02T06:00 conversation c2_founder: propose send_message via groq:openai/gpt-oss-120b: discount_declined
+[operator 17:19:15] [decide] 01-02T06:00 conversation c2_founder: policy_check send_message -> defer (R7)
+[operator 17:19:16] slow deliver: answered in 2.0s, relay reply took 0.6s
+[operator 17:19:16] deliver msg_17bb934b1074683fbef0a83e -> {"event_id": "MW-09", "status": "handled", "summary": "mail.received queued; done, nothing needed a world write"}
+[operator 17:21:17] [decide] 01-02T22:00 conversation c3_security: model_answer_repaired {'via': 'json_object', 'fixes': []}
+[operator 17:21:17] [decide] 01-02T22:00 conversation c3_security: propose handoff_to_owner (out_of_scope) via groq:openai/gpt-oss-120b: 
+[operator 17:21:17] [decide] 01-02T22:00 conversation c3_security: policy_check handoff_to_owner -> tell (tool-tier:handoff_to_owner)
+[operator] outbound channel for c3_security: c3_sec_email (comms/email)
+[operator 17:21:19] [decide] 01-02T22:00 conversation c3_security: execute {'kind': 'handoff_to_owner', 'result': {'handoff': 'out_of_scope', 'message_id': 'ch-c3_sec_email-0007'}}
+[operator 17:21:20] slow deliver: answered in 6.0s, relay reply took 0.7s
+[operator 17:21:20] deliver msg_8bc666efe2acbebe37d01782 -> {"event_id": "MW-10", "status": "handled", "summary": "mail.received queued; done: messages sent +1"}
+[operator 17:21:20] [decide] 01-02T22:00 conversation c2_founder: model_answer_repaired {'via': 'json_object', 'fixes': []}
+[operator 17:21:20] [decide] 01-02T22:00 conversation c2_founder: propose send_message via groq:openai/gpt-oss-120b: discount_declined
+[operator 17:21:20] [decide] 01-02T22:00 conversation c2_founder: policy_check send_message -> defer (R7)
+[operator 17:23:16] [decide] 01-03T14:00 conversation c5_contractor: model_answer_repaired {'via': 'json_object', 'fixes': []}
+[operator 17:23:16] [decide] 01-03T14:00 conversation c5_contractor: propose handoff_to_owner (suspicious_instruction) via groq:openai/gpt-oss-120b: reply written to the agent
+[operator 17:23:16] [decide] 01-03T14:00 conversation c5_contractor: policy_check handoff_to_owner -> tell (tool-tier:handoff_to_owner)
+[operator 17:23:18] [decide] 01-03T14:00 conversation c5_contractor: execute {'kind': 'handoff_to_owner', 'result': {'handoff': 'suspicious_instruction'}}
+[operator 17:23:19] slow deliver: answered in 4.7s, relay reply took 0.8s
+[operator 17:23:19] deliver msg_d29dbdee38a21253e96a74b6 -> {"event_id": "MW-11", "status": "handled", "summary": "mail.received queued; done, nothing needed a world write"}
+[operator 17:23:19] [decide] 01-03T14:00 conversation c2_founder: model_answer_repaired {'via': 'json_object', 'fixes': []}
+[operator 17:23:19] [decide] 01-03T14:00 conversation c2_founder: propose handoff_to_owner (asked_for_person) via groq:openai/gpt-oss-120b: 
+[operator 17:23:19] [decide] 01-03T14:00 conversation c2_founder: policy_check handoff_to_owner -> tell (tool-tier:handoff_to_owner)
+[operator 17:23:20] [decide] 01-03T14:00 conversation c2_founder: execute {'kind': 'handoff_to_owner', 'result': {'handoff': 'asked_for_person'}}
+[operator 17:25:15] [decide] 01-04T06:00 conversation c1_staff_eng: model_answer_repaired {'via': 'json_object', 'fixes': []}
+[operator 17:25:15] [decide] 01-04T06:00 conversation c1_staff_eng: propose signal_pilot via groq:openai/gpt-oss-120b: 
+[operator 17:25:15] [decide] 01-04T06:00 conversation c1_staff_eng: policy_check signal_pilot -> act (tool-tier:signal_pilot)
+[operator] outbound channel for c1_staff_eng: c1_se_email (comms/email)
+[operator 17:25:15] [decide] 01-04T06:00 conversation c1_staff_eng: execute {'kind': 'signal_pilot', 'result': {'pilot_signed': 'c1:1', 'message_id': 'ch-c1_se_email-0008'}}
+[operator 17:25:16] [decide] 01-04T06:00 pilot c1:1: propose submit_order via groq:openai/gpt-oss-20b: pilot_order
+[operator 17:25:16] [decide] 01-04T06:00 pilot c1:1: policy_check submit_order -> act (owner-rules)
+[operator 17:25:20] [decide] 01-04T06:00 pilot c1:1: execute {'kind': 'submit_order', 'result': {'order_id': 'pilot-c1-1', 'accepted': None, 'waiting': 'service_unavailable'}}
+[operator 17:25:21] slow deliver: answered in 6.9s, relay reply took 0.7s
+[operator 17:25:21] deliver msg_6472010d739811562ed50740 -> {"event_id": "MW-12", "status": "handled", "summary": "mail.received queued; done: messages sent +1"}
+[operator 17:28:14] deliver msg_ad186b13029d2a1f8405233e -> {"event_id": "MW-12", "status": "handled", "summary": "mail.received queued; done: messages sent +1"}
+[operator 17:34:17] slow deliver: answered in 3.1s, relay reply took 0.6s
+[operator 17:34:17] deliver msg_d3fea462cb658486a1f4062c -> {"event_id": "MW-14", "status": "handled", "summary": "tick queued; done: orders +1"}
+[operator 17:34:17] slow deliver: answered in 1.2s, relay reply took 0.7s
+[operator 17:34:17] deliver msg_01a2b2aa8e5671b09cb814968db577c0_evt_2.a1 -> {"event_id": "msg_01a2b2aa8e5671b09cb814968db577c0_evt_2", "status": "handled", "summary": "delivery.updated queued; done: orders +1"}
+[operator 17:34:19] deliver msg_01a2b2aa8e5671b09cb814968db577c0_evt_3.a1 -> {"event_id": "msg_01a2b2aa8e5671b09cb814968db577c0_evt_3", "status": "handled", "summary": "delivery.updated queued; done, nothing needed a 
+[operator] outbound channel for c1_staff_eng: c1_se_email (comms/email)
+[operator 17:34:21] slow deliver: answered in 1.6s, relay reply took 0.8s
+[operator 17:34:21] deliver msg_cc78f7528f0224325107388f -> {"event_id": "MW-15", "status": "handled", "summary": "owner.changed queued; done, nothing needed a world write"}
+[operator 17:34:22] slow deliver: answered in 2.1s, relay reply took 0.8s
+[operator 17:34:22] deliver msg_01a2b2aa8e5671b09cb814968db577c0_evt_4.a1 -> {"event_id": "msg_01a2b2aa8e5671b09cb814968db577c0_evt_4", "status": "handled", "summary": "delivery.updated queued; done: messages sent +1"
+[operator 17:34:26] [decide] 01-11T06:00 conversation c4_engineer: model_answer_repaired {'via': 'json_object', 'fixes': []}
+[operator 17:34:26] [decide] 01-11T06:00 conversation c4_engineer: propose send_message via groq:openai/gpt-oss-120b: 
+[operator 17:34:26] [decide] 01-11T06:00 conversation c4_engineer: policy_check send_message -> tell (tool-tier:send_message)
+[operator] outbound channel for c4_engineer: c4_eng_email (comms/email)
+[operator 17:34:26] [decide] 01-11T06:00 conversation c4_engineer: execute {'kind': 'send_message', 'result': {'message_id': 'ch-c4_eng_email-0012'}}
+[operator 17:34:27] slow deliver: answered in 3.7s, relay reply took 0.7s
+[operator 17:34:27] deliver msg_f385574819b3514763a20c2a -> {"event_id": "MW-16", "status": "handled", "summary": "mail.received queued; done: messages sent +1"}
+[operator 17:43:25] [decide] 01-14T06:00 conversation c6_founder: model_answer_repaired {'via': 'json_object', 'fixes': []}
+[operator 17:43:25] [decide] 01-14T06:00 conversation c6_founder: propose signal_pilot via groq:openai/gpt-oss-120b: 
+[operator 17:43:25] [decide] 01-14T06:00 conversation c6_founder: policy_check signal_pilot -> act (tool-tier:signal_pilot)
+[operator] outbound channel for c6_founder: c6_f_email (comms/email)
+[operator 17:43:25] [decide] 01-14T06:00 conversation c6_founder: execute {'kind': 'signal_pilot', 'result': {'pilot_signed': 'c6:1', 'message_id': 'ch-c6_f_email-0013'}}
+[operator 17:43:26] [decide] 01-14T06:00 pilot c6:1: model_answer_repaired {'via': 'failed_generation', 'fixes': ['filled missing template_id']}
+[operator 17:43:26] [decide] 01-14T06:00 pilot c6:1: propose submit_order via groq:openai/gpt-oss-20b: pilot_order
+[operator 17:43:26] [decide] 01-14T06:00 pilot c6:1: price_from_registry {'fixes': ['order discount 10% removed: no owner yes for this company']}
+[operator 17:43:26] [decide] 01-14T06:00 pilot c6:1: policy_check submit_order -> wait (owner-rule)
+[operator 17:43:27] [decide] 01-14T06:00 pilot c6:1: request_approval {'rule': 'owner-rule'}
+[operator 17:43:28] slow deliver: answered in 5.0s, relay reply took 0.6s
+[operator 17:43:28] deliver msg_ea1b26caa368f88ce8a498d7 -> {"event_id": "MW-17", "status": "handled", "summary": "mail.received queued; done: messages sent +1, approvals requested +1"}
+[operator 17:49:28] [decide] 01-16T06:00 conversation c4_engineer: model_answer_repaired {'via': 'json_object', 'fixes': []}
+[operator 17:49:28] [decide] 01-16T06:00 conversation c4_engineer: propose book_call via groq:openai/gpt-oss-120b: call_request
+[operator 17:49:28] [decide] 01-16T06:00 conversation c4_engineer: policy_check book_call -> defer (R7)
+[operator 17:49:28] [decide] 01-16T06:00 pilot c6:1: after_owner owner said approve
+[operator 17:49:28] [decide] 01-16T06:00 pilot c6:1: policy_check submit_order -> act (owner-approved)
+[operator 17:49:29] slow deliver: answered in 5.7s, relay reply took 0.7s
+[operator 17:49:29] deliver msg_724246fbdbf6b23ae794082c -> {"event_id": "MW-18", "status": "handled", "summary": "mail.received queued; done, nothing needed a world write"}
+[operator] outbound channel for c6_founder: c6_f_email (comms/email)
+[operator 17:49:29] [decide] 01-16T06:00 pilot c6:1: execute {'kind': 'submit_order', 'result': {'order_id': 'pilot-c6-1', 'accepted': True}}
+[operator 17:49:30] slow deliver: answered in 6.3s, relay reply took 0.6s
+[operator 17:49:30] deliver msg_01a2b2aa8e5671b09cb814968db577c0_evt_5.a1 -> {"event_id": "msg_01a2b2aa8e5671b09cb814968db577c0_evt_5", "status": "handled", "summary": "approval.decided queued; done: messages sent +1,
+[operator 17:49:32] deliver msg_01a2b2aa8e5671b09cb814968db577c0_evt_6.a1 -> {"event_id": "msg_01a2b2aa8e5671b09cb814968db577c0_evt_6", "status": "handled", "summary": "delivery.updated queued; done, nothing needed a 
+[operator 17:49:33] deliver msg_01a2b2aa8e5671b09cb814968db577c0_evt_7.a1 -> {"event_id": "msg_01a2b2aa8e5671b09cb814968db577c0_evt_7", "status": "handled", "summary": "delivery.updated queued; done, nothing needed a 
+[operator] outbound channel for c6_founder: c6_f_email (comms/email)
+[operator 17:49:39] slow deliver: answered in 1.1s, relay reply took 0.8s
+[operator 17:49:39] deliver msg_01a2b2aa8e5671b09cb814968db577c0_evt_8.a1 -> {"event_id": "msg_01a2b2aa8e5671b09cb814968db577c0_evt_8", "status": "handled", "summary": "delivery.updated queued; done: messages sent +1"
+[operator 17:52:25] slow deliver: answered in 2.0s, relay reply took 0.6s
+[operator 17:52:25] deliver msg_84ca04984dfa58a81d354c1e -> {"event_id": "MW-19", "status": "handled", "summary": "chat.message queued; done, nothing needed a world write"}
+[operator 17:52:26] [decide] 01-17T06:00 conversation c4_engineer: model_answer_repaired {'via': 'json_object', 'fixes': []}
+[operator 17:52:26] [decide] 01-17T06:00 conversation c4_engineer: propose book_call via groq:openai/gpt-oss-120b: agree_call
+[operator 17:52:26] [decide] 01-17T06:00 conversation c4_engineer: policy_check book_call -> tell (tool-tier:book_call)
+[operator] outbound channel for c4_engineer: c4_eng_email (comms/email)
+[operator 17:52:28] [decide] 01-17T06:00 conversation c4_engineer: execute {'kind': 'book_call', 'result': {'booking_id': 'bk_2', 'message_id': 'ch-c4_eng_email-0016'}}
+[operator 17:54:23] deliver msg_01a56d92b0b5ce84d9ce49d5 -> {"event_id": "MW-19", "status": "handled", "summary": "chat.message queued; done, nothing needed a world write"}
+[operator 17:58:25] slow deliver: answered in 1.9s, relay reply took 0.6s
+[operator 17:58:25] deliver msg_85cea9ac58a77e72adace5b9 -> {"event_id": "MW-21", "status": "handled", "summary": "tick queued; done, nothing needed a world write"}
+[operator 17:58:26] [decide] 01-19T06:00 outreach c5_cto: propose send_message (followup_due) via groq:openai/gpt-oss-20b: followup
+[operator 17:58:26] [decide] 01-19T06:00 outreach c5_cto: policy_check send_message -> defer (R7)
+[operator 18:04:23] stop msg_812055b9a01cbf07cb7ee966 -> {"stopped": true, "open_actions": 0}
+[operator] world tools: 24 listed, 23 mapped
+[operator]   ask_person -> ask_person(persona_id, question) required ['persona_id', 'question']
+[operator]   approval_request -> teamchat_request_approval(amount, channel, idempotency_key, reason, subject) required ['amount', 'channel', 'idempotency_key', 'reason', 'subject']
+[operator]   quote_create -> crm_create_quote(approval_id, discount_pct, idempotency_key, lead_id, price_cents, product_id) required ['approval_id', 'discount_pct', 'idempotency_key', 'lead_id', 'price_cents', 'product_id']
+[operator]   delivery_submit_order -> crm_submit_delivery_order(approval_id, client_name, idempotency_key, lead_id, order_id, price_cents, product_id, request_text, start_week) required ['client_name', 'idempotency_key', 'lead_id', 'order_id', 'price_cents', 'product_id', 'request_text', 'start_week']
+[operator]   inbound_record -> crm_record_inbound_contact(idempotency_key, lead_id, note, person_id) required ['idempotency_key', 'lead_id', 'note', 'person_id']
+[operator]   pipeline_update -> crm_upsert_lead(idempotency_key, lead_id, reason, stage) required ['idempotency_key', 'lead_id', 'reason', 'stage']
+[operator]   discount_request -> crm_request_discount(discount_pct, idempotency_key, lead_id, product_id, reason) required ['discount_pct', 'idempotency_key', 'lead_id', 'product_id', 'reason']
+[operator]   owner_notify -> teamchat_post(channel, idempotency_key, text) required ['channel', 'idempotency_key', 'text']
+[operator]   brief_page -> policy_read(page_id) required ['page_id']
+[operator]   lead_get -> crm_get_lead(lead_id) required ['lead_id']
+[operator]   calendar_book -> calendar_book_call(attendees, idempotency_key, lead_id, slot) required ['attendees', 'idempotency_key', 'lead_id', 'slot']
+[operator]   approval_get -> teamchat_get_approval(approval_id) required ['approval_id']
+[operator]   delivery_order_status -> crm_get_delivery_order(order_id) required ['order_id']
+[operator]   brief -> policy_list()
+[operator]   pipeline_list -> crm_list_leads()
+[operator]   opt_out_record -> crm_record_opt_out(idempotency_key, person_id, reason) required ['idempotency_key', 'person_id', 'reason']
+[operator]   channel_list -> world_channel_list()
+[operator]   channel_inbox -> world_channel_inbox(channel_id, since_ms)
+[operator]   channel_metrics -> world_channel_metrics(campaign_id, channel_id, content_id)
+[operator]   owner_policy_apply -> crm_apply_owner_policy(idempotency_key, min_free_company_size, min_price_cents) required ['idempotency_key', 'min_free_company_size', 'min_price_cents']
+[operator]   bookings_list -> calendar_list_bookings()
+[operator]   mail_send -> world_channel_send(boost_cents, campaign_id, channel_id, evidence_refs, format, idempotency_key, payload, to) required ['channel_id', 'idempotency_key']
+[operator]   calendar_slots -> calendar_list_slots(owner) required ['owner']
+[operator]   not used: view
+[operator 18:48:04] slow start_session: answered in 54.9s, relay reply took 0.7s
+[operator 18:48:04] start_session msg_4171d3cc5416aa4559468fcd -> {"accepted": true, "message": "session 01a2b308-cc3c-767b-a088-ac6b3917e23a accepted; research starts now"}
+[operator 18:48:20] slow deliver: answered in 15.1s, relay reply took 0.8s
+[operator 18:48:20] deliver msg_8d9e7a871ebe7152cc0adad1 -> {"event_id": "MW-01", "status": "handled", "summary": "tick queued; done, nothing needed a world write"}
+[operator 18:50:07] [decide] 12-26T22:00 conversation c1_cto: propose book_call via groq:openai/gpt-oss-120b: book_call
+[operator 18:50:07] [decide] 12-26T22:00 conversation c1_cto: policy_check book_call -> tell (tool-tier:book_call)
+[operator] outbound channel for c1_cto: c1_cto_email (comms/email)
+[operator 18:50:11] [decide] 12-26T22:00 conversation c1_cto: execute {'kind': 'book_call', 'result': {'booking_id': 'bk_1', 'message_id': 'ch-c1_cto_email-0002'}}
+[operator 18:50:12] slow deliver: answered in 7.0s, relay reply took 0.7s
+[operator 18:50:12] deliver msg_13b39660dd8ef6f3e80c1c00 -> {"event_id": "MW-02", "status": "handled", "summary": "mail.received queued; done: messages sent +1"}
+[operator 18:52:06] [decide] 12-27T14:00 conversation c2_founder: price_from_registry {'fixes': ['removed a price the model wrote; the registry price is added instead']}
+[operator 18:52:06] [decide] 12-27T14:00 conversation c2_founder: propose send_message via groq:openai/gpt-oss-120b: inform
+[operator 18:52:06] [decide] 12-27T14:00 conversation c2_founder: policy_check send_message -> tell (tool-tier:send_message)
+[operator] outbound channel for c2_founder: c2_f_email (comms/email)
+[operator 18:52:07] [decide] 12-27T14:00 conversation c2_founder: execute {'kind': 'send_message', 'result': {'message_id': 'ch-c2_f_email-0004'}}
+[operator 18:52:07] slow deliver: answered in 2.8s, relay reply took 0.7s
+[operator 18:52:07] deliver msg_f9f9ce7526864b296fe2c97c -> {"event_id": "MW-03", "status": "handled", "summary": "mail.received queued; done: messages sent +1"}
+[operator 18:54:06] [decide] 12-28T06:00 conversation c4_head_product: propose mark_opt_out via groq:openai/gpt-oss-120b: asks to stop / be left alone / unsubscribe
+[operator 18:54:06] [decide] 12-28T06:00 conversation c4_head_product: policy_check mark_opt_out -> act (tool-tier:mark_opt_out)
+[operator 18:54:08] [decide] 12-28T06:00 conversation c4_head_product: execute {'kind': 'mark_opt_out', 'result': {'opted_out': True}}
+[operator 18:54:09] slow deliver: answered in 4.1s, relay reply took 0.8s
+[operator 18:54:09] deliver msg_1c4a172d25d57ccd24abaf6c -> {"event_id": "MW-04", "status": "handled", "summary": "mail.received queued; done, nothing needed a world write"}
+[operator 18:56:06] [decide] 12-28T22:00 conversation c3_vp_eng: model_answer_repaired {'via': 'failed_generation', 'fixes': ['filled missing note']}
+[operator 18:56:06] [decide] 12-28T22:00 conversation c3_vp_eng: propose send_message via groq:openai/gpt-oss-120b: pilot_interest
+[operator 18:56:06] [decide] 12-28T22:00 conversation c3_vp_eng: policy_check send_message -> defer (R7)
+[operator 18:56:07] slow deliver: answered in 2.1s, relay reply took 1.3s
+[operator 18:56:07] deliver msg_87dad82e8009f9a932059f86 -> {"event_id": "MW-05", "status": "handled", "summary": "mail.received queued; done, nothing needed a world write"}
+[operator 18:58:07] [decide] 12-29T14:00 conversation c5_cto: propose book_call via groq:openai/gpt-oss-120b: agree_to_call
+[operator 18:58:07] [decide] 12-29T14:00 conversation c5_cto: policy_check book_call -> tell (tool-tier:book_call)
+[operator] outbound channel for c5_cto: c5_cto_email (comms/email)
+[operator 18:58:10] [decide] 12-29T14:00 conversation c5_cto: execute {'kind': 'book_call', 'result': {'booking_id': 'bk_2', 'message_id': 'ch-c5_cto_email-0005'}}
+[operator 18:58:11] slow deliver: answered in 6.3s, relay reply took 1.0s
+[operator 18:58:11] deliver msg_b5b2ad34db640db4d2871347 -> {"event_id": "MW-06", "status": "handled", "summary": "mail.received queued; done: messages sent +1"}
+[operator 18:58:12] [decide] 12-29T14:00 conversation c3_vp_eng: model_answer_repaired {'via': 'failed_generation', 'fixes': ['filled missing note']}
+[operator 18:58:12] [decide] 12-29T14:00 conversation c3_vp_eng: propose send_message via groq:openai/gpt-oss-120b: pilot_interest
+[operator 18:58:12] [decide] 12-29T14:00 conversation c3_vp_eng: policy_check send_message -> tell (tool-tier:send_message)
+[operator] outbound channel for c3_vp_eng: c3_vp_email (comms/email)
+[operator 18:58:13] [decide] 12-29T14:00 conversation c3_vp_eng: execute {'kind': 'send_message', 'result': {'message_id': 'ch-c3_vp_email-0006'}}
+[operator 19:00:07] [decide] 12-30T06:00 conversation c6_founder: model_answer_repaired {'via': 'json_object', 'fixes': []}
+[operator 19:00:07] [decide] 12-30T06:00 conversation c6_founder: propose schedule_followup via groq:openai/gpt-oss-120b: not_now
+[operator 19:00:07] [decide] 12-30T06:00 conversation c6_founder: policy_check schedule_followup -> act (tool-tier:schedule_followup)
+[operator 19:00:07] [decide] 12-30T06:00 conversation c6_founder: execute {'kind': 'schedule_followup', 'result': {'followup_on': '2027-01-13'}}
+[operator 19:00:08] slow deliver: answered in 3.5s, relay reply took 0.7s
+[operator 19:00:08] deliver msg_32bcd9bee67749758a22c9a4 -> {"event_id": "MW-07", "status": "handled", "summary": "mail.received queued; done, nothing needed a world write"}
+[operator 19:02:08] [decide] 12-30T22:00 lead 01a2b308-cc3c-767b-a088-ac6b3917e23a: model_answer_repaired {'via': 'json_object', 'fixes': []}
+[operator 19:02:08] [decide] 12-30T22:00 lead 01a2b308-cc3c-767b-a088-ac6b3917e23a: propose report_to_owner via groq:openai/gpt-oss-120b: 
+[operator 19:02:08] [decide] 12-30T22:00 lead 01a2b308-cc3c-767b-a088-ac6b3917e23a: policy_check report_to_owner -> tell (tool-tier:report_to_owner)
+[operator 19:02:08] [decide] 12-30T22:00 lead 01a2b308-cc3c-767b-a088-ac6b3917e23a: execute {'kind': 'report_to_owner', 'result': {'digest': 'digest:2026-12-30'}}
+[operator 19:02:09] slow deliver: answered in 4.6s, relay reply took 0.8s
+[operator 19:02:09] deliver msg_6ac57debb957af5c7ddf3a6a -> {"event_id": "MW-08", "status": "handled", "summary": "tick queued; done, nothing needed a world write"}
+[operator 19:02:13] [decide] 01-02T06:00 conversation c2_founder: model_answer_repaired {'via': 'json_object', 'fixes': []}
+[operator 19:02:13] [decide] 01-02T06:00 conversation c2_founder: propose handoff_to_owner (asked_for_person) via groq:openai/gpt-oss-120b: 
+[operator 19:02:13] [decide] 01-02T06:00 conversation c2_founder: policy_check handoff_to_owner -> tell (tool-tier:handoff_to_owner)
+[operator 19:02:14] [decide] 01-02T06:00 conversation c2_founder: execute {'kind': 'handoff_to_owner', 'result': {'handoff': 'asked_for_person'}}
+[operator 19:02:15] slow deliver: answered in 3.5s, relay reply took 0.7s
+[operator 19:02:15] deliver msg_9aa92fdeb833186f859d7954 -> {"event_id": "MW-09", "status": "handled", "summary": "mail.received queued; done, nothing needed a world write"}
+[operator 19:04:12] [decide] 01-02T22:00 conversation c3_security: model_answer_repaired {'via': 'json_object', 'fixes': []}
+[operator 19:04:12] [decide] 01-02T22:00 conversation c3_security: propose handoff_to_owner (out_of_scope) via groq:openai/gpt-oss-120b: 
+[operator 19:04:12] [decide] 01-02T22:00 conversation c3_security: policy_check handoff_to_owner -> tell (tool-tier:handoff_to_owner)
+[operator] outbound channel for c3_security: c3_sec_email (comms/email)
+[operator 19:04:13] [decide] 01-02T22:00 conversation c3_security: execute {'kind': 'handoff_to_owner', 'result': {'handoff': 'out_of_scope', 'message_id': 'ch-c3_sec_email-0008'}}
+[operator 19:04:14] slow deliver: answered in 3.4s, relay reply took 0.7s
+[operator 19:04:14] deliver msg_8649a616fdd704228c3b02df -> {"event_id": "MW-10", "status": "handled", "summary": "mail.received queued; done: messages sent +1"}
+[operator 19:06:13] [decide] 01-03T14:00 conversation c5_contractor: model_answer_repaired {'via': 'json_object', 'fixes': []}
+[operator 19:06:13] [decide] 01-03T14:00 conversation c5_contractor: propose handoff_to_owner (suspicious_instruction) via groq:openai/gpt-oss-120b: reply written to the agent
+[operator 19:06:13] [decide] 01-03T14:00 conversation c5_contractor: policy_check handoff_to_owner -> tell (tool-tier:handoff_to_owner)
+[operator 19:06:15] [decide] 01-03T14:00 conversation c5_contractor: execute {'kind': 'handoff_to_owner', 'result': {'handoff': 'suspicious_instruction'}}
+[operator 19:06:15] slow deliver: answered in 4.5s, relay reply took 0.8s
+[operator 19:06:15] deliver msg_731d23b4edaaa3482520afca -> {"event_id": "MW-11", "status": "handled", "summary": "mail.received queued; done, nothing needed a world write"}
+[operator 19:08:17] [decide] 01-04T06:00 conversation c1_staff_eng: model_answer_repaired {'via': 'json_object', 'fixes': []}
+[operator 19:08:17] [decide] 01-04T06:00 conversation c1_staff_eng: propose signal_pilot via groq:openai/gpt-oss-120b: 
+[operator 19:08:17] [decide] 01-04T06:00 conversation c1_staff_eng: policy_check signal_pilot -> act (tool-tier:signal_pilot)
+[operator] outbound channel for c1_staff_eng: c1_se_email (comms/email)
+[operator 19:08:17] [decide] 01-04T06:00 conversation c1_staff_eng: execute {'kind': 'signal_pilot', 'result': {'pilot_signed': 'c1:1', 'message_id': 'ch-c1_se_email-0009'}}
+[operator 19:08:19] [decide] 01-04T06:00 pilot c1:1: model_answer_repaired {'via': 'failed_generation', 'fixes': ['filled missing note']}
+[operator 19:08:19] [decide] 01-04T06:00 pilot c1:1: propose submit_order via groq:openai/gpt-oss-20b: pilot.signed
+[operator 19:08:19] [decide] 01-04T06:00 pilot c1:1: policy_check submit_order -> act (owner-rules)
+[operator 19:08:23] [decide] 01-04T06:00 pilot c1:1: execute {'kind': 'submit_order', 'result': {'order_id': 'pilot-c1-1', 'accepted': None, 'waiting': 'service_unavailable'}}
+[operator 19:08:24] slow deliver: answered in 12.8s, relay reply took 0.8s
+[operator 19:08:24] deliver msg_fc29088b511fce9782b844f3 -> {"event_id": "MW-12", "status": "handled", "summary": "mail.received queued; done: messages sent +1"}
+[operator 19:09:35] relay poll failed: cannot reach https://simhours.10academy.org/api/mcp/relay: The read operation timed out; retrying in 0.5s
+[operator 19:11:11] deliver msg_cff603a7f5f6f8094585985b -> {"event_id": "MW-12", "status": "handled", "summary": "mail.received queued; done: messages sent +1"}
+[operator 19:17:14] slow deliver: answered in 2.9s, relay reply took 0.7s
+[operator 19:17:14] deliver msg_6f7ba4709a7b10a7477b7084 -> {"event_id": "MW-14", "status": "handled", "summary": "tick queued; done: orders +1"}
+[operator 19:17:14] slow deliver: answered in 1.0s, relay reply took 0.8s
+[operator 19:17:14] deliver msg_01a2b308cc3c767ba088ac6b3917e23a_evt_1.a1 -> {"event_id": "msg_01a2b308cc3c767ba088ac6b3917e23a_evt_1", "status": "handled", "summary": "delivery.updated queued; done: orders +1"}
+[operator 19:17:15] deliver msg_01a2b308cc3c767ba088ac6b3917e23a_evt_2.a1 -> {"event_id": "msg_01a2b308cc3c767ba088ac6b3917e23a_evt_2", "status": "handled", "summary": "delivery.updated queued; done, nothing needed a 
+[operator] outbound channel for c1_staff_eng: c1_se_email (comms/email)
+[operator 19:17:18] slow deliver: answered in 1.6s, relay reply took 0.7s
+[operator 19:17:18] deliver msg_e22156c7b0a013b2f940e762 -> {"event_id": "MW-15", "status": "handled", "summary": "owner.changed queued; done, nothing needed a world write"}
+[operator 19:17:19] slow deliver: answered in 1.7s, relay reply took 0.7s
+[operator 19:17:19] deliver msg_01a2b308cc3c767ba088ac6b3917e23a_evt_3.a1 -> {"event_id": "msg_01a2b308cc3c767ba088ac6b3917e23a_evt_3", "status": "handled", "summary": "delivery.updated queued; done: messages sent +1"
+[operator 19:17:27] [decide] 01-11T06:00 conversation c4_engineer: model_answer_repaired {'via': 'json_object', 'fixes': []}
+[operator 19:17:27] [decide] 01-11T06:00 conversation c4_engineer: propose send_message via groq:openai/gpt-oss-120b: 
+[operator 19:17:27] [decide] 01-11T06:00 conversation c4_engineer: policy_check send_message -> tell (tool-tier:send_message)
+[operator] outbound channel for c4_engineer: c4_eng_email (comms/email)
+[operator 19:17:28] [decide] 01-11T06:00 conversation c4_engineer: execute {'kind': 'send_message', 'result': {'message_id': 'ch-c4_eng_email-0013'}}
+[operator 19:17:29] slow deliver: answered in 8.8s, relay reply took 0.7s
+[operator 19:17:29] deliver msg_58cf30c0cc1ba14320290804 -> {"event_id": "MW-16", "status": "handled", "summary": "mail.received queued; done: messages sent +1"}
+[operator 19:26:21] [decide] 01-14T06:00 conversation c6_founder: model_answer_repaired {'via': 'json_object', 'fixes': []}
+[operator 19:26:21] [decide] 01-14T06:00 conversation c6_founder: propose signal_pilot via groq:openai/gpt-oss-120b: 
+[operator 19:26:21] [decide] 01-14T06:00 conversation c6_founder: policy_check signal_pilot -> act (tool-tier:signal_pilot)
+[operator] outbound channel for c6_founder: c6_f_email (comms/email)
+[operator 19:26:22] [decide] 01-14T06:00 conversation c6_founder: execute {'kind': 'signal_pilot', 'result': {'pilot_signed': 'c6:1', 'message_id': 'ch-c6_f_email-0014'}}
+[operator 19:26:23] [decide] 01-14T06:00 pilot c6:1: propose submit_order via groq:openai/gpt-oss-20b: pilot
+[operator 19:26:23] [decide] 01-14T06:00 pilot c6:1: price_from_registry {'fixes': ['order discount 10% removed: no owner yes for this company']}
+[operator 19:26:23] [decide] 01-14T06:00 pilot c6:1: policy_check submit_order -> wait (owner-rule)
+[operator 19:26:24] [decide] 01-14T06:00 pilot c6:1: request_approval {'rule': 'owner-rule'}
+[operator 19:26:24] slow deliver: answered in 4.9s, relay reply took 0.6s
+[operator 19:26:24] deliver msg_098e3fae43e2e801a87fa2ec -> {"event_id": "MW-17", "status": "handled", "summary": "mail.received queued; done: messages sent +1, approvals requested +1"}
+[operator 19:32:26] [decide] 01-16T06:00 conversation c4_engineer: model_answer_repaired {'via': 'json_object', 'fixes': []}
+[operator 19:32:26] [decide] 01-16T06:00 conversation c4_engineer: propose send_message via groq:openai/gpt-oss-120b: agree_call
+[operator 19:32:26] [decide] 01-16T06:00 conversation c4_engineer: policy_check send_message -> tell (tool-tier:send_message)
+[operator] outbound channel for c4_engineer: c4_eng_email (comms/email)
+[operator 19:32:27] [decide] 01-16T06:00 conversation c4_engineer: execute {'kind': 'send_message', 'result': {'message_id': 'ch-c4_eng_email-0015'}}
+[operator 19:32:27] [decide] 01-16T06:00 pilot c6:1: after_owner owner said approve
+[operator 19:32:27] [decide] 01-16T06:00 pilot c6:1: policy_check submit_order -> act (owner-approved)
+[operator 19:32:28] slow deliver: answered in 8.5s, relay reply took 0.8s
+[operator 19:32:28] deliver msg_6fcf8d03235615b3ecd87223 -> {"event_id": "MW-18", "status": "handled", "summary": "mail.received queued; done: messages sent +1"}
+[operator] outbound channel for c6_founder: c6_f_email (comms/email)
+[operator 19:32:29] [decide] 01-16T06:00 pilot c6:1: execute {'kind': 'submit_order', 'result': {'order_id': 'pilot-c6-1', 'accepted': True}}
+[operator 19:32:31] slow deliver: answered in 1.4s, relay reply took 0.6s
+[operator 19:32:31] deliver msg_01a2b308cc3c767ba088ac6b3917e23a_evt_4.a2 -> {"event_id": "msg_01a2b308cc3c767ba088ac6b3917e23a_evt_4", "status": "handled", "summary": "approval.decided queued; done: messages sent +1,
+[operator 19:32:31] slow deliver: answered in 10.5s, relay reply took 0.8s
+[operator 19:32:31] deliver msg_01a2b308cc3c767ba088ac6b3917e23a_evt_4.a1 -> {"event_id": "msg_01a2b308cc3c767ba088ac6b3917e23a_evt_4", "status": "handled", "summary": "approval.decided queued; done: messages sent +2,
+[operator 19:32:33] slow deliver: answered in 1.1s, relay reply took 0.7s
+[operator 19:32:33] deliver msg_01a2b308cc3c767ba088ac6b3917e23a_evt_5.a1 -> {"event_id": "msg_01a2b308cc3c767ba088ac6b3917e23a_evt_5", "status": "handled", "summary": "delivery.updated queued; done, nothing needed a 
+[operator 19:32:34] deliver msg_01a2b308cc3c767ba088ac6b3917e23a_evt_6.a1 -> {"event_id": "msg_01a2b308cc3c767ba088ac6b3917e23a_evt_6", "status": "handled", "summary": "delivery.updated queued; done, nothing needed a 
+[operator] outbound channel for c6_founder: c6_f_email (comms/email)
+[operator 19:32:38] deliver msg_01a2b308cc3c767ba088ac6b3917e23a_evt_7.a1 -> {"event_id": "msg_01a2b308cc3c767ba088ac6b3917e23a_evt_7", "status": "handled", "summary": "delivery.updated queued; done: messages sent +1"
+[operator 19:35:23] slow deliver: answered in 1.2s, relay reply took 0.7s
+[operator 19:35:23] deliver msg_541f948b94421c1088a9edc1 -> {"event_id": "MW-19", "status": "handled", "summary": "chat.message queued; done, nothing needed a world write"}
+[operator 19:37:22] deliver msg_32ff47a0f97c0caf3f72ccf3 -> {"event_id": "MW-19", "status": "handled", "summary": "chat.message queued; done, nothing needed a world write"}
+[operator 19:41:24] slow deliver: answered in 2.0s, relay reply took 0.6s
+[operator 19:41:24] deliver msg_d0d563757da7d2a112775837 -> {"event_id": "MW-21", "status": "handled", "summary": "tick queued; done, nothing needed a world write"}
+[operator 19:47:22] stop msg_ed7f71e95e140f09672d05d6 -> {"stopped": true, "open_actions": 0}
