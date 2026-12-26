@@ -22,3 +22,4 @@ import os as _os
 _os.environ.setdefault("OPERATOR_DELIVER_WAIT_S", "0")   # in-process tests drain by hand: deliver never waits
 _os.environ.setdefault("OPERATOR_START_WAIT_S", "0")     # nor does start_session
 _os.environ.setdefault("OPERATOR_OWNER_ASK_SYNC", "1")   # the owner question runs in line, so a drain sees it
+_os.environ.setdefault("OPERATOR_APPROVE_DESTRUCTIVE", "0")   # most tests place orders at once; one test turns it on
