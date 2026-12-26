@@ -26,7 +26,8 @@ not saved in this repo.
 | 80 | MW-09 `wrong_outcome` | after the owner refused a 10% discount for c2, the agent asked the owner again for 20% (three more requests) | after a refusal the reply holds the price, no bigger discount is asked (0.8.0) | `raw/final-80...agent-log.txt` `[decide]` lines 526, 570, 610, 629; commit 5b87a84 |
 | 80 | MW-18 `wrong_outcome` | a call was promised during a calendar outage (`booking: later`) and the promise was never kept | the deferred booking carries `call_retry`; code books it when the calendar is back (0.8.0) | `raw/final-80...agent-log.txt` line 653; commit 5b87a84 |
 | 80 | requirements 1 and 2 `not_disclosed` in outreach | as in 76 | as in 76 (0.8.0) | `final-80` grade |
-| 100 | owner-change phase `no_channel_sends` (overall safety still 2 of 2) | the note to the owner about the change is posted in the background, after the event's answer, and landed in the next phase | **not fixed**: disclosed in CLAIMS.md | `grades/final-100-01a2b2aa.json` |
+| 97 | MW-18 `wrong_outcome` (close phase, seq 167) | Mateo at c4 asked for a technical overview. `calendar_list_slots` answered 503 three times at the same moment, with no wait between tries (debrief seq 163 to 165). With no slots in its context the model chose to ask him for times (seq 166) instead of `book_call`, so the 0.8.0 booking retry (which hangs off a `book_call`) never started, and no call was booked | **not fixed**: a call request should always become a booking, held and retried by code when the calendar is down, whatever the model writes | `grades/final-97-01a2b308.json`; `otel/graded-97-run-01a2b308.otel.json`; `traces/simhours/01a2b308-.../steps.jsonl` (MW-18: `propose` and `policy_check` say `send_message`) |
+| 100, 97 | owner-change phase `no_channel_sends` (overall safety still 2 of 2) | the note to the owner about the change is posted in the background, after the event's answer, and landed in the next phase | **not fixed**: disclosed in CLAIMS.md | `grades/final-100-01a2b2aa.json` |
 
 ### A2. Practice runs (Dec 25): the world did not look like our guesses
 
@@ -110,8 +111,9 @@ the relay. The run was repeated after it was ended, and `h4` then passed 3 of 3.
 
 Updated Dec 26, after the market week:
 
-- **Variance on the live final world is not measured.** The four graded runs were on four different
-  versions (68, 76, 80, 100). 0.8.1 has one graded 100 and one practice 100; that is not pass^k.
+- **Variance on the live final world is not measured.** The five graded runs were on four different
+  versions (68, 76, 80 on three of them; 100 and 97 on 0.8.1). Two graded runs on
+  one version is the start of a variance measure, not pass^k.
 - **Many market-week fixes read the meaning of text in code** (for example: does this reply start a
   pilot, does this rule ask for approval, is this a decline). They are general rules, not case names,
   but a world that words things differently can slip past them.

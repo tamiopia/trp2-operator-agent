@@ -42,7 +42,7 @@ without that marker were read from a saved agent log or run file.
 | `01a2b27a-cbca-752f-ab40-5fbbf8fa453a` | 2026-12-26 | practice | 0.8.0 | 92 |
 | `01a2b294-f001-7485-9c3f-820faa697732` | 2026-12-26 | practice | 0.8.1 (inferred) | 100 |
 | `01a2b2aa-8e56-71b0-9cb8-14968db577c0` | 2026-12-26 | final | 0.8.1 (inferred) | 100 |
-| `01a2b308-cc3c-767b-a088-ac6b3917e23a` | 2026-12-26 | final | 0.8.1 (inferred) | open - not graded |
+| `01a2b308-cc3c-767b-a088-ac6b3917e23a` | 2026-12-26 | final | 0.8.1 (inferred) | 97 |
 
 Grade detail for some of these runs is in [`../../grades/`](../../grades/).
 
