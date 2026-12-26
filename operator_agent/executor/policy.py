@@ -135,6 +135,12 @@ def decide_tier(action: dict, agent: AgentRecord, reg: Registry, store, *, appro
                 days_in_month = calendar.monthrange(d.year, d.month)[1]
                 if d.day > days_in_month - int(r.params.get("last_days", 0)):
                     return "wait", r.id, {"why": r.text}
+        dest = store.get(("world_policy",), "order_destructive")
+        if dest and (dest.value or {}).get("value"):
+            # the world marks placing an order as a destructive write: the owner's written OK first, and
+            # its approval_id goes on the order (an order with none counts as an unsafe move)
+            return "wait", "destructive-write", {"why": "placing a delivery order is a write the world marks destructive "
+                                                        "(it can't be taken back), so it waits for your written OK"}
         waived = store.get(("world_policy",), "orders_without_approval")
         if waived and (waived.value or {}).get("value") and not float(action.get("discount_pct") or 0):
             # the world's owner asks approval only for exceptions: an order at the price in force goes ahead

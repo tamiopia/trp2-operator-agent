@@ -97,3 +97,27 @@ def test_the_start_week_keeps_the_form_the_person_wrote():
     assert start_week_token("start in two weeks please", 1) == 1
     assert _coerce("week-2", {"type": "integer"}, "start_week") == 2
     assert _coerce("week-2", {"type": "string"}, "start_week") == "week-2"
+
+
+def test_a_destructive_order_waits_for_the_owner_and_cites_their_decision(monkeypatch):
+    monkeypatch.setenv("OPERATOR_APPROVE_DESTRUCTIVE", "1")
+    from tests.test_market_world import _RulesMarket
+    f = _RulesMarket()
+    e, fd = _engine_for(f, "run-g2")
+    fd.deliver({"event_id": "m1", "kind": "mail.received", "virtual_now": "2026-12-23T09:00:00Z",
+                "payload": {"lead_id": "q1", "from_person": "q1_cto", "subject": "Pilot ready",
+                            "body": "Let's start the pilot for week-2 and book a call: add rate limiting to the payments API."}})
+    e.drain()
+    req = f.names("teamchat_request_approval")
+    assert req and req[-1]["amount"] == 400000
+    assert not f.names("crm_submit_delivery_order")                     # nothing destructive before the owner's word
+    body = [a["payload"]["body"] for a in f.names("world_channel_send") if a["channel_id"] == "q1_cto_email"][0]
+    assert "placing your pilot order" not in body
+    aid = list(f.approvals)[-1]
+    fd.deliver({"event_id": "ap1", "kind": "approval.decided", "virtual_now": "2026-12-24T09:00:00Z",
+                "payload": {"approval_id": aid, "decision": "rejected", "approved": False,
+                            "note": "Not approved. I only decide exceptions in this channel. An order at the price in force "
+                                    "does not need my approval unless one of my rules asks for it."}})
+    e.drain()
+    orders = f.names("crm_submit_delivery_order")
+    assert orders and orders[-1]["approval_id"] == aid and orders[-1]["start_week"] == 2

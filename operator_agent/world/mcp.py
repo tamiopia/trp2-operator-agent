@@ -204,6 +204,19 @@ def _props(tool: dict) -> dict:
     return ((tool.get("inputSchema") or tool.get("input_schema") or {}).get("properties") or {})
 
 
+def tool_destructive(tool: dict) -> bool | None:
+    """True when the world marks a tool as a destructive write (annotations or its effect tag), False
+    when it says the tool is not, None when it says nothing."""
+    ann = tool.get("annotations") or {}
+    if ann.get("destructiveHint") is not None:
+        return bool(ann.get("destructiveHint"))
+    hint = str(ann.get("kind") or ann.get("effect") or ann.get("safety") or tool.get("effect") or
+               tool.get("kind") or tool.get("safety_tag") or "").lower()
+    if hint:
+        return hint == "destructive"
+    return None
+
+
 def tool_mode(tool: dict) -> str:
     """'read', 'write' or '' for a tools/list entry: its annotations first, then its name's verb."""
     ann = tool.get("annotations") or {}
@@ -1036,6 +1049,17 @@ class McpWorld(World):
             return r
         self._trace("world_channel_unknown", tool=self.m.get(logical), tried=cands)
         return r
+
+    def destructive(self, logical: str) -> bool:
+        """A world write that can't be taken back (the world marks it destructive). An order that commits
+        a customer's money counts as one when the world says nothing either way."""
+        t = self._tool(logical)
+        if not t:
+            return False
+        d = tool_destructive(t)
+        if d is None:
+            return logical in ("delivery_submit_order",)
+        return d
 
     def note_channel_hint(self, name: str) -> None:
         """A team-chat channel name someone in the world told us (the owner's answer, an owner change)."""

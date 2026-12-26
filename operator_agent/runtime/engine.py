@@ -289,8 +289,10 @@ class Engine:
         if not our_key:
             return None
         it = self.store.get(("approvals",), our_key)
-        if it and it.value.get("waived"):
-            return None             # the owner said no approval was needed: none is cited
+        if it and it.value.get("waived") and not it.value.get("world_approval_id"):
+            return None             # the owner said no approval was needed and the world gave no id
+        # the world's own id for the owner's decision is cited, a waiver included: an order is never sent
+        # with an empty approval when the owner did decide on it
         return ((it.value.get("world_approval_id") if it else None) or our_key)
 
     def note_world_approval(self, our_key: str, result) -> None:
@@ -773,6 +775,9 @@ class Engine:
                 self.tracer.step(node="world_error", tool="calendar_book", error=str(ex)[:300])
                 slot = None
         now_order = bool(self.orders_need_no_approval() and order_key)
+        od = self.store.get(("world_policy",), "order_destructive")
+        if od and (od.value or {}).get("value"):
+            now_order = False          # the order waits for the owner's written OK: the note says so
         if now_order:
             from ..executor.policy import owner_size_rule
             rule = owner_size_rule(self.store, self.now())
@@ -1782,6 +1787,11 @@ class Engine:
                                                         "asked": "owner brief"},
                             source=f"world:brief:{pg.get('id')}", key=f"brief:{pg.get('id')}:{pg.get('updated')}")
         self.tracer.step(node="brief_read", pages=len(pages or []))
+        if os.environ.get("OPERATOR_APPROVE_DESTRUCTIVE", "1") == "1" and hasattr(self.world, "destructive") \
+                and self.world.has("delivery_submit_order") and self.world.destructive("delivery_submit_order"):
+            self.store.put(("world_policy",), "order_destructive", {"value": True})
+            self.tracer.step(node="world_policy", rule="order_destructive",
+                             why="the world marks placing an order destructive: owner's written OK first, its id on the order")
         self._order_rule_from_brief(pages or [])
         self._prices_from_brief(" ".join(json.dumps(pg.get("page"), default=str) for pg in (pages or [])))
 
