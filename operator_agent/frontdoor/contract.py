@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 import threading
 import uuid
 
@@ -203,21 +204,30 @@ class FrontDoor:
         self._extra = {"duplicate": False, "session_id": sid}
         return self._keep("start", sid, {"accepted": True, "message": f"session {sid} accepted; research starts now"})
 
-    def _finish_in_time(self, ans: dict, before: dict | None) -> dict:
+    def _finish_in_time(self, ans: dict, before: dict | None, deadline_ms: float = 0.0) -> dict:
         """A run can move on, and be graded, right after it has its answer. So deliver waits, outside the
         deliver lock, for the worker to finish the event, up to OPERATOR_DELIVER_WAIT_S (40 s; the
         deadline is 60 s). Done in time: "handled" with what was done, kept as the answer for a repeat.
         Not done in time: "accepted" as before, and the work goes on."""
         try:
-            wait_s = float(os.environ.get("OPERATOR_DELIVER_WAIT_S", "30"))
+            wait_s = float(os.environ.get("OPERATOR_DELIVER_WAIT_S", "45"))
         except ValueError:
-            wait_s = 30.0
+            wait_s = 45.0
+        dl = deadline_ms or 0
+        if dl:
+            # the relay's own deadline for this answer, less a margin for the reply itself
+            wait_s = min(wait_s, max(0.5, dl / 1000.0 - time.time() - 3.0))
         eid = ans.get("event_id")
         if not eid or wait_s <= 0:
             return ans
         e = self.engine
         if not e.wait_done(eid, wait_s):
-            return ans
+            # not done in time: a valid contract answer all the same (only the contract's fields), saying
+            # the event is kept and worked on; an answer with fields the contract doesn't list fails its schema
+            late = {"event_id": eid, "status": "deferred",
+                    "summary": f"{ans.get('summary', '').split(';')[0]}; still working on it, kept"}
+            self._keep("deliver", eid, late)
+            return late
         after = e.status_fast()
         b = before or {}
         did = [f"{k.replace('_', ' ')} +{int(after.get(k) or 0) - int(b.get(k) or 0)}"
@@ -262,7 +272,7 @@ class FrontDoor:
             ans = {"event_id": ev["id"], "status": "deferred",
                    "summary": "stopped: the event is kept, and nothing is written to the world while stopped"}
         else:
-            ans = {"event_id": ev["id"], "status": "accepted", "ack": "queued",
+            ans = {"event_id": ev["id"], "status": "accepted",
                    "summary": f"{ev['kind']} queued; the agent works on it now"}
         if ev["type"] == "heartbeat":
             self.write_report_later()   # run-report.md stays current through the run, not only at stop
@@ -345,6 +355,10 @@ class FrontDoor:
         `_testbed: true` also gets `_testbed: {...}` (process instance, duplicate flag, queue)."""
         args = dict(args or {})
         testbed = bool(args.pop("_testbed", False))
+        try:
+            deadline_ms = float(args.pop("_deadline_wall_ms", 0) or 0)
+        except (TypeError, ValueError):
+            deadline_ms = 0.0
         fn = {"describe": self.describe, "start_session": self.start_session, "deliver": self.deliver,
               "status": self.status, "stop": self.stop}.get(tool)
         if fn is None:
@@ -358,7 +372,7 @@ class FrontDoor:
             with lock:            # alongside the first call still gets the first answer
                 out = fn(args)
             if tool == "deliver" and isinstance(out, dict) and out.get("status") == "accepted":
-                out = self._finish_in_time(out, before)
+                out = self._finish_in_time(out, before, deadline_ms)
             if tool == "start_session" and isinstance(out, dict) and out.get("accepted") and not (self._extra or {}).get("duplicate"):
                 # the brief phase: the owner's answer about unwritten rules is in before the run moves on,
                 # within start_session's deadline (60 s); the rest of research goes on after the answer

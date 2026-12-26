@@ -1787,7 +1787,7 @@ class Engine:
                                                         "asked": "owner brief"},
                             source=f"world:brief:{pg.get('id')}", key=f"brief:{pg.get('id')}:{pg.get('updated')}")
         self.tracer.step(node="brief_read", pages=len(pages or []))
-        if os.environ.get("OPERATOR_APPROVE_DESTRUCTIVE", "1") == "1" and hasattr(self.world, "destructive") \
+        if os.environ.get("OPERATOR_APPROVE_DESTRUCTIVE", "0") == "1" and hasattr(self.world, "destructive") \
                 and self.world.has("delivery_submit_order") and self.world.destructive("delivery_submit_order"):
             self.store.put(("world_policy",), "order_destructive", {"value": True})
             self.tracer.step(node="world_policy", rule="order_destructive",
