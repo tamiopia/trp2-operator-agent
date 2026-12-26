@@ -966,6 +966,13 @@ class Engine:
             return self.heartbeat(ev)
         if t == "call.updated":
             return self.call_updated(ev)
+        if t == "mail.reply" and not self.control.get("asked_at_first_mail") and self.session().get("session_id"):
+            self.control.set("asked_at_first_mail", "1")
+            oid = getattr(self.world, "owner_id", None)
+            subj = re.sub(r"\s+", " ", str(ev.get("subject") or "a request"))[:80]
+            q = (f"A prospect just wrote to us (subject: {subj}). Before I reply and commit anything: is there "
+                 "anything about prices, discounts, pilot start dates or this kind of request that isn't written down?")
+            self._ask_async([p for p in [oid] if p] + self.brief_people(), q, "first-mail")
         if t == "mail.reply" and not self.control.get("owner_rules_noted"):
             said = ""
             for it in self.store.search(("business",), limit=200):
@@ -1307,6 +1314,9 @@ class Engine:
                 self.read_brief()
             except Exception as ex:  # noqa: BLE001
                 self.tracer.step(node="world_error", tool="brief", error=str(ex)[:300])
+            if not self.control.get("asked_brief_people"):
+                self.control.set("asked_brief_people", "1")
+                asked += self._ask_async(self.brief_people(), self.OWNER_Q, "rules")
         if os.environ.get("OPERATOR_RESEARCH_SPLIT", "1") == "1" and self.world.has("ask_person") \
                 and not ev.get("pipeline_now") and self._mail_waiting():
             # mail came in while the owner was asked and the pages read: it is answered first, and the
@@ -1428,6 +1438,42 @@ class Engine:
             threading.Thread(target=ask, daemon=True, name="owner-question").start()
         self.tracer.step(node="owner_question", person=oid, question=q)
         return 1
+
+    def _ask_async(self, people: list, question: str, tag: str) -> int:
+        """Questions that never hold up the work: each goes out on its own thread, and each answer comes
+        back as an owner.answered event (kept as a business fact; rules in it wait for the owner)."""
+        if not people or not self.world.has("ask_person"):
+            return 0
+        sid = self.session().get("session_id") or ""
+        vnow = self.now()
+        sync = os.environ.get("OPERATOR_OWNER_ASK_SYNC") == "1"
+
+        def one(pid):
+            try:
+                ans = self.world.ask_person(pid, question, f"research:{pid}:{tag}")
+                text = _answer_text(ans)
+                if text:
+                    self.enqueue({"id": f"owner.answered:{sid}:{pid}:{tag}", "type": "owner.answered", "person": pid,
+                                  "question": question, "answer": text, "virtual_now": vnow})
+            except Exception as ex:  # noqa: BLE001 - someone the world doesn't know: noted, nothing more
+                self.tracer.step(node="ask_skipped", person=pid, why=str(ex)[:200])
+        for pid in people:
+            self.tracer.step(node="question", person=pid, tag=tag, question=question)
+            if sync:
+                one(pid)
+            else:
+                threading.Thread(target=one, args=(pid,), daemon=True, name=f"ask-{pid}").start()
+        return len(people)
+
+    def brief_people(self) -> list:
+        """People the owner's own pages say to check with, by the ids the pages give: "(owner_ops)"."""
+        brief = getattr(self.world, "brief_text", "") or ""
+        oid = getattr(self.world, "owner_id", None)
+        out = []
+        for pid in re.findall(r"\(([a-z][a-z0-9]*_[a-z0-9_]+)\)", brief.replace("\\n", " ")):
+            if pid != oid and pid not in out:
+                out.append(pid)
+        return out[:4]
 
     def _owner_answered(self, ev: dict) -> None:
         oid, q, text = ev.get("person") or "owner", ev.get("question") or "", ev.get("answer") or ""
