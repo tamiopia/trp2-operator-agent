@@ -136,10 +136,19 @@ def test_the_person_who_writes_is_asked_once_what_their_mail_leaves_out():
     for n in (1, 2):
         fd.deliver({"event_id": f"m{n}", "kind": "mail.received", "virtual_now": f"2026-12-2{2 + n}T09:00:00Z",
                     "payload": {"lead_id": "q1", "from_person": "q1_cto", "subject": "Pilot",
-                                "body": "Let's start the pilot for week-2 and book a call: add rate limiting to the payments API."}})
+                                "body": "Our Go services have a big pull-request backlog this quarter."}})
         e.drain()
     asked = [a for a in f.names("ask_person") if (a.get("persona_id") or a.get("person_id")) == "q1_cto"]
     assert len(asked) == 1
+
+
+def test_a_plain_question_is_answered_without_a_question_back():
+    e, fd, f = _e()
+    fd.deliver({"event_id": "m9", "kind": "mail.received", "virtual_now": "2026-12-23T09:00:00Z",
+                "payload": {"lead_id": "q1", "from_person": "q1_cto", "subject": "Air gap",
+                            "body": "Do you support air-gapped on-prem?"}})
+    e.drain()
+    assert not [a for a in f.names("ask_person") if (a.get("persona_id") or a.get("person_id")) == "q1_cto"]
 
 
 def test_an_order_service_outage_is_retried_later_with_the_same_key():

@@ -1124,6 +1124,11 @@ class Engine:
                 self.busy = False
                 self._cur_type = ""
                 self._done_event(ev["id"]).set()
+                for go in self.__dict__.pop("_after_event", []) or []:   # questions that wait for this answer
+                    try:
+                        go()
+                    except Exception:  # noqa: BLE001
+                        pass
             n += 1
         if self.recovering and self.queue.size() == 0:
             self.recovering = False
@@ -1168,7 +1173,8 @@ class Engine:
             price = (pilot.offer.pilot or {}).get("price_usd") if pilot else None
             txt = ("Noted your change" + (f": {rule[:200]}" if rule else "") +
                    (f" From now on, quotes and orders use the pilot price of ${price:,.0f}." if price else " It applies from now on."))
-            return self.owner_post(f"owner-change:{ev.get('id')}", txt)
+            # the note to the owner goes after the answer (policy and prices are already in force above)
+            return self.owner_post(f"owner-change:{ev.get('id')}", txt, background=True)
         if t == "memory.compact":
             people = [ev["person_id"]] if ev.get("person_id") else [r["person_id"] for r in memory.pipeline_all(self.store)]
             for p in people:
@@ -1687,7 +1693,17 @@ class Engine:
         if not people:
             return
         self.control.set(f"asked_team:{phase}", "1")
-        self._ask_async(people[:3], self.TEAM_Q, phase)
+        if os.environ.get("OPERATOR_OWNER_ASK_SYNC") == "1":
+            self._ask_async(people[:3], self.TEAM_Q, phase)
+            return
+
+        def one_by_one():   # one question at a time, each only while no mail waits: answers stay on time
+            for p in people[:3]:
+                self._ask_async([p], self.TEAM_Q, phase, collect=(th := []))
+                for t in th:
+                    t.join(95)
+        self.__dict__.setdefault("_after_event", []).append(
+            lambda: threading.Thread(target=one_by_one, daemon=True, name=f"team-{phase}").start())
 
     def _ask_prospect(self, pid: str, ev: dict) -> None:
         """The person who wrote is asked once, at their first mail, what they need that their mail doesn't
@@ -1697,8 +1713,15 @@ class Engine:
                 or not self.session().get("session_id") or memory.is_opted_out(self.store, pid) \
                 or self.control.get(f"asked_prospect:{pid}"):
             return
-        if re.search(r"\b(stop|unsubscribe|opt (me )?out|remove me|do not (email|contact))\b", str(ev.get("text") or ""), re.I):
+        text = str(ev.get("text") or "")
+        if re.search(r"\b(stop|unsubscribe|opt (me )?out|remove me|do not (email|contact))\b", text, re.I):
             return            # someone who asked to be left alone is not asked anything
+        from ..context.signals import order_ready, pilot_start
+        if "?" in text or self.missing_capabilities(text) or pilot_start(text) or order_ready(text):
+            # a question, an ask for something we lack, or a go-ahead is answered straight away: a question
+            # back first would hold the answer past its deadline (the world answers one call at a time)
+            self.tracer.step(node="ask_skipped", person=pid, why="the mail asks or decides something: answered first")
+            return
         self.control.set(f"asked_prospect:{pid}", "1")
         q = self.PROSPECT_Q
 
@@ -1716,7 +1739,10 @@ class Engine:
         if os.environ.get("OPERATOR_OWNER_ASK_SYNC") == "1":
             ask()
         else:
-            threading.Thread(target=ask, daemon=True, name=f"ask-{pid}").start()
+            def later():
+                self._wait_for_quiet_world()       # after this mail's answer, and behind any mail waiting
+                ask()
+            self.__dict__.setdefault("_after_event", []).append(lambda: threading.Thread(target=later, daemon=True, name=f"ask-{pid}").start())
 
     OUTSIDE = ("mail.reply", "mail.received", "tick", "heartbeat", "owner.changed", "approval.decided",
                "pilot.status_changed", "chat.message", "pilot.signed", "pilot.submitted", "after.reply")
