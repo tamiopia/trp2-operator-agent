@@ -1139,6 +1139,7 @@ class Engine:
                 return
             ev["person_id"] = pid
             self.ensure_person(pid)
+            self._ask_prospect(pid, ev)
             row0 = memory.pipeline_get(self.store, pid)
             if row0.get("company_id") and not memory.is_opted_out(self.store, pid) and any(
                     r.get("company_id") == row0["company_id"] and r["person_id"] != pid and memory.is_opted_out(self.store, r["person_id"])
@@ -1551,6 +1552,38 @@ class Engine:
 
     OWNER_Q = ("Before I contact anyone: are there rules, limits or exceptions about discounts, prices, pilot "
                "start dates or who we contact that are not written down anywhere?")
+
+    PROSPECT_Q = ("Thanks for writing. Before I set anything up: is there anything about your timing, start week, "
+                  "team or requirements that I should know, so I get it right the first time?")
+
+    def _ask_prospect(self, pid: str, ev: dict) -> None:
+        """The person who wrote is asked once, at their first mail, what they need that their mail doesn't
+        say (timing, start week, team, requirements). The question goes out at once, beside the model's
+        step, and the answer is kept as a fact about them for the steps that follow."""
+        if os.environ.get("OPERATOR_ASK_PROSPECT", "1") != "1" or not self.world.has("ask_person") \
+                or not self.session().get("session_id") or memory.is_opted_out(self.store, pid) \
+                or self.control.get(f"asked_prospect:{pid}"):
+            return
+        if re.search(r"\b(stop|unsubscribe|opt (me )?out|remove me|do not (email|contact))\b", str(ev.get("text") or ""), re.I):
+            return            # someone who asked to be left alone is not asked anything
+        self.control.set(f"asked_prospect:{pid}", "1")
+        q = self.PROSPECT_Q
+
+        def ask():
+            try:
+                ans = self.world.ask_person(pid, q, f"research:{pid}:need")
+                text = _answer_text(ans)
+                if text:
+                    memory.remember(self.store, ("prospect", pid), {"kind": "fact", "fact": text[:1500], "asked": q},
+                                    source=f"ask_person:{pid}", key=f"research:{pid}:need")
+                    self.tracer.step(node="prospect_answered", person=pid, answer=text[:400])
+            except Exception as ex:  # noqa: BLE001 - a question that fails never stops the reply
+                self.tracer.step(node="ask_skipped", person=pid, why=str(ex)[:200])
+        self.tracer.step(node="question", person=pid, tag="need", question=q)
+        if os.environ.get("OPERATOR_OWNER_ASK_SYNC") == "1":
+            ask()
+        else:
+            threading.Thread(target=ask, daemon=True, name=f"ask-{pid}").start()
 
     OUTSIDE = ("mail.reply", "mail.received", "tick", "heartbeat", "owner.changed", "approval.decided",
                "pilot.status_changed", "chat.message", "pilot.signed", "pilot.submitted", "after.reply")

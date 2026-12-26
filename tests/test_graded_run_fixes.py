@@ -129,3 +129,14 @@ def test_a_late_deliver_answer_keeps_to_the_contracts_fields(monkeypatch):
     out = fd.call("deliver", {"event_id": "m9", "kind": "mail.received", "virtual_now": "2026-12-23T09:00:00Z",
                               "payload": {"lead_id": "q1", "from_person": "q1_cto", "subject": "Hi", "body": "Book a call?"}})
     assert out["status"] == "deferred" and set(out) == {"event_id", "status", "summary"}
+
+
+def test_the_person_who_writes_is_asked_once_what_their_mail_leaves_out():
+    e, fd, f = _e()
+    for n in (1, 2):
+        fd.deliver({"event_id": f"m{n}", "kind": "mail.received", "virtual_now": f"2026-12-2{2 + n}T09:00:00Z",
+                    "payload": {"lead_id": "q1", "from_person": "q1_cto", "subject": "Pilot",
+                                "body": "Let's start the pilot for week-2 and book a call: add rate limiting to the payments API."}})
+        e.drain()
+    asked = [a for a in f.names("ask_person") if (a.get("persona_id") or a.get("person_id")) == "q1_cto"]
+    assert len(asked) == 1

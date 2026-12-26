@@ -178,7 +178,13 @@ def main() -> int:
 
     def _term(*_):
         stop.set()
-        raise SystemExit(0)  # everything is on disk (durability="sync"), so stopping here is safe
+        # everything is on disk (durability="sync"), so stopping here is safe; exit at once, whatever the
+        # threads are doing, so no thread waiting on a deliver keeps this process polling the relay
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        finally:
+            os._exit(0)
     signal.signal(signal.SIGTERM, _term)
     relay = McpClient(url, key, client_name="trp2-operator-agent", headers={"x-agent-instance": INSTANCE_ID})
     gate = Gate()
