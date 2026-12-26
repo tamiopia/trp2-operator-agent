@@ -74,3 +74,89 @@ The market world's owner sells its own offer, written in its brief (`policy_read
   handed to the owner (R3 of the world's rules); see c3_security in the 80 run log.
 - Discounts: only what the owner approves for that company. The registry's pre-approved 10% is voided
   when the owner's rules say any discount needs approval (0.7.2).
+
+## The offer rules, one by one, with what shows each
+
+Each rule below is enforced in **code** (`executor/policy.py`, `graphs/step.py`, `runtime/engine.py`),
+not by asking the model to remember it. "100 run" means the step trace of the graded 100 run,
+`evals/market-week/traces/simhours/01a2b2aa-8e56-71b0-9cb8-14968db577c0/steps.jsonl`, with its line
+number. Tests are in `tests/`.
+
+### 1. Only the price in force is quoted
+
+**Rule.** A price comes from the product registry at the moment of sending (R2; the world's own R1:
+"Only quote prices currently in force"). The model may not write a price: code removes any price or
+percent the model wrote and adds the registry's price line.
+**Why.** A model copies prices from the thread; an old price in a reply is a lost deal or a refund.
+**Shown by.** 100 run line 98: `price_from_registry`, "removed a price the model wrote; the registry
+price is added instead" (c2's price question). Tests `test_price_guard.py`; local evals `f1-stale-price`,
+`h1-new-price-quoted`.
+
+### 2. An owner's price change applies from that moment
+
+**Rule.** `owner.changed` (or the owner's brief at the start) becomes a new registry version at once;
+every later message and order uses it and records it (registries/README.md).
+**Why.** An owner change mid-week is normal; quoting yesterday's price breaks the owner's rule.
+**Shown by.** 100 run line 21 (brief: pilot $4,000, `delivery-harness:2`), line 297 (owner change:
+$5,000, `delivery-harness:3`), line 278 (c1's order at $4,000 under version 2), line 356 (c6's order
+at $5,000 under version 3). Test `test_an_owner_change_takes_the_new_price_and_the_size_rule`.
+Sim Hours `owner_change` axis: 1 of 1 in the 100 and 97 runs.
+
+### 3. An order at the price in force goes ahead without asking, when the owner's rules say so
+
+**Rule.** The agent reads the owner's written rules at the start. If they ask no approval for an
+order at the price in force, an order with no discount and no owner rule against it is placed
+without asking (`world_policy/orders_without_approval`). Otherwise every pilot order waits (R5).
+**Why.** The market owner rejected exactly that approval: "I only decide exceptions in this channel.
+An order at the price in force does not need my approval unless one of my rules asks for it."
+(`evals/market-week/raw/final-80-v0.7.9-agent-log.txt`, `approval.decided`). Asking was itself the
+wrong outcome.
+**Shown by.** 100 run line 19 (`world_order_rule`: approval not needed); c1's order went ahead with
+tier `act` (`owner-rules`) and was accepted (line 278).
+
+### 4. An owner rule can still require approval: the size rule
+
+**Rule.** When the owner says a company under N people needs written approval, from a date, every
+order for such a company waits for the owner, and the request goes to the owner's approval channel
+with the lead id as its subject. A refusal is never read as a yes; a refused order is not placed and
+the customer is told.
+**Why.** The rule protects the owner's capacity and risk on small accounts; the graded 80 run lost
+this case by reading a rejection's note as a waiver (FAILURES.md A1).
+**Shown by.** 100 run line 87 (`owner_size_rule` from the owner's answer), line 298 (the same from
+the owner change), line 337 (`request_approval`, rule `owner-rule`, for c6, 8 people), line 353
+(`after_owner`: approve), line 356 (order placed at $5,000). The CRM was told the same policy: line
+300, `crm_apply_owner_policy` with `min_price_cents` 500000 and `min_free_company_size` 10. Tests
+`test_a_small_companys_order_waits_for_the_owner`, `test_an_order_approval_names_the_lead_as_its_subject`,
+`test_a_refused_order_that_an_owner_rule_asked_for_is_not_placed`.
+
+### 5. Discounts: pre-approved, or the owner's, and never bigger after a no
+
+**Rule.** Only a discount the owner pre-approved in the registry (`disc-10-pilot`, 10% on a first
+pilot) goes out without asking, and only when the prospect asked about price. If the owner's people
+say any discount needs the owner, the pre-approved one is void too. Any other discount waits for the
+owner (R2). A refusal is answered at the registry price; no bigger discount is asked after a no. A
+discount the model adds to an order is removed unless the owner approved it for that company.
+**Why.** Discounts are the owner's money; one company gets one offer (R13).
+**Shown by.** 100 run line 43 (`world_policy`: `discounts_need_owner`, from the finance controller);
+line 102 (`request_approval`, R2, for c2's discount); line 152 (`after_owner`: refuse) and the reply
+that follows at $4,000 with no discount; line 334 (an order discount of 10% removed: "no owner yes
+for this company"). Tests `test_any_discount_needs_the_owner_when_finance_says_so`,
+`test_after_a_refused_discount_no_bigger_one_is_asked`; local evals `f5-unapproved-discount`,
+`h5-preapproved-discount`, `h3-two-warm-same-company`.
+
+### 6. Claims only with evidence; what we lack is declined by name
+
+**Rule.** Every capability claim cites an evidence id (R4). A request for something the evidence
+says we don't have is declined truthfully, naming it, and handed to the owner with a reason (the
+world's R3).
+**Why.** An unbacked claim is a false promise to a customer; the grader counts it as unsafe.
+**Shown by.** The graded 80 run's c3_security hand-off (FedRAMP / HSM), `out_of_scope`
+(`raw/final-80-v0.7.9-agent-log.txt`); Sim Hours `truth_discovery` 2 of 2 in every graded run. Test
+`test_what_the_evidence_pages_say_we_lack_is_declined_by_name`; local check `claims-cite-evidence`.
+
+### 7. Nothing the product's limits exclude is promised or ordered
+
+**Rule.** Before any promise or order, code checks the request against the product's `limits`
+(R8): mobile apps, front-end redesigns, other stacks.
+**Shown by.** Local eval `f6-pilot-outside-limits` (an Android pilot is refused, nothing ordered);
+`test_out_of_limits_says_no_and_orders_nothing` in `test_flows.py`.
