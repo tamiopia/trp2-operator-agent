@@ -11,6 +11,9 @@ hand except the agent version column, which says where it came from.
 | `raw/final-80-v0.7.9-debrief-events.txt` | the Sim Hours debrief page of the same run, copied as text | Sim Hours web page |
 | `raw/practice-100-v0.7.8-log.txt` | agent log of practice run 01a2b203 (score 100, the run marked final for the practice assignment) | trainee's machine |
 | `raw/practice-92-v0.8.0-debrief-events.txt` | debrief page of practice run 01a2b27a (score 92) | Sim Hours web page |
+| `otel/graded-97-run-01a2b308.otel.json` | Sim Hours' OTel export of graded run 01a2b308 (score 97): 82 spans, the composite and each axis in basis points | exported by the trainee from the debrief page (Export OTel); checked Dec 26: no token, secret, key or real e-mail in it |
+| `debriefs/graded-100-run-01a2b2aa-debrief-page.txt` | the debrief page of graded run 01a2b2aa (score 100), as text | pasted by the trainee; matched to the run by its counts (header of the file) |
+| `traces/simhours/` | the step trace and run report of every Sim Hours session | added by the trainee (a2ea865); see its README |
 
 Every e-mail address in these files ends in `.example`: they are the world's made-up people. Tokens and
 secrets show as `<redacted>`; a search for API keys, real e-mail domains and local user paths found
@@ -44,7 +47,7 @@ an inferred version can be one behind.
 | 18 | Dec 26 13:12 | practice | 92 | 0.8.0 (run file name) |
 | 19 | Dec 26 13:40 | practice | 100 | 0.8.1 (inferred) |
 | 20 | Dec 26 14:04 | **final (graded)** | **100** | 0.8.1 (inferred) |
-| 21 | Dec 26 15:47 | final (graded) | open when this was written | 0.8.1 (inferred) |
+| 21 | Dec 26 15:47 | **final (graded)** | **97** | 0.8.1 (inferred) |
 
 The practice world has 3 prospects and 7 graded cases; the final world has 6 companies and 22 cases
 (see the `axes` in each grade file). So a practice 100 did not predict the final: 0.7.9 scored 100 in

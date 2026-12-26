@@ -20,8 +20,8 @@ crashes and restarts.
   `claude/project-thread-aqg5fg`): 15 cases, a grader on the market-week rubric rows, pass^k, and a
   swimlane run viewer.
 
-**Where it stands (Dec 26, 2026, agent 0.8.1):** the market week on Sim Hours is done. The best graded
-run scored **100** (22 of 22 cases, no unsafe moves); the four graded runs went 68, 76, 80, 100 on four
+**Where it stands (Dec 26, 2026, agent 0.8.1):** the market week on Sim Hours is nearly done (one graded run left). The best graded
+run scored **100** (22 of 22 cases, no unsafe moves); the five graded runs went 68, 76, 80, 100, 97 (the last two on 0.8.1) on four
 versions, and practice went from 2 to 100 over 16 runs. 129 tests pass. Every number has its file:
 [RESULTS.md](RESULTS.md) (section A), [evals/market-week/](evals/market-week/README.md), and
 [CLAIMS.md](CLAIMS.md) for what is claimed and what is not.

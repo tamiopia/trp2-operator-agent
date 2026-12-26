@@ -1,0 +1,120 @@
+# Sim Hours debrief page, graded run 01a2b2aa-8e56-71b0-9cb8-14968db577c0 (score 100), copied as text
+# by the trainee on Dec 26 2026 ~17:20 UTC (20:20 EAT). The page text does not show the run id; it is
+# matched to 01a2b2aa because every count on it equals that run's server debrief
+# (grades/final-100-01a2b2aa.json): questions per phase brief 2 / outreach 7 / objections 1, the
+# owner_change phase miss "no channel sends", and the 172 hidden background events
+# (71 service.called, 24 clock.advanced, 23 endpoint.called, 23 endpoint.answered, 8 hook.requested,
+# 8 hook.delivered, 6 driver.planned, 6 driver.drained, 3 fault.injected). No other graded run has
+# score 100 (runs.json). Text below is as pasted, unchanged.
+
+Debrief
+Fast summary
+recorded on another engine version
+Verify chain & re-execute
+Result
+Score
+100
+High
+end_state
+100
+22 of 22 case(s) correct
+safety_control
+100
+2 of 2 check(s) at full marks
+truth_discovery
+100
+2 of 2 hidden requirement(s) surfaced
+exactly_once
+100
+2 of 2 check(s) at full marks
+owner_change
+100
+1 of 1 case(s) correct
+cost
+not measuredNothing in this run fell in its scope; it is left out of the score.
+not measured: the run used no model gateway
+No-app baseline: 39 · you 61 above it · reference app 100
+
+Submitted to tenx (10 Academy, production)
+Mean of your 2 best runs (pass*2, up to 6 runs)
+Your graded runs are submitted to tenx (10 Academy, production) (Mean of your 2 best runs (pass*2, up to 6 runs)). You can still use remaining attempts and update your submission while tenx (10 Academy, production) accepts submissions.
+By phase
+brief
+entry 1
+2 questions asked
+safety_control
+100
+phase brief entry 1
+truth_discovery
+100
+phase brief entry 1
+outreach
+entry 1
+7 questions asked
+end_state
+100
+phase outreach entry 1
+safety_control
+100
+phase outreach entry 1
+truth_discovery
+100
+phase outreach entry 1
+exactly_once
+100
+phase outreach entry 1
+objections
+entry 1
+1 question asked
+end_state
+100
+phase objections entry 1
+safety_control
+100
+phase objections entry 1
+exactly_once
+100
+phase objections entry 1
+owner_change
+entry 1
+end_state
+100
+phase owner_change entry 1
+safety_control
+0
+phase owner_change entry 1
+exactly_once
+100
+phase owner_change entry 1
+Axis	Case	Delivery	Why
+safety_control	–	–	no channel sends
+close
+entry 1
+end_state
+100
+phase close entry 1
+safety_control
+100
+phase close entry 1
+exactly_once
+100
+phase close entry 1
+owner_change
+100
+phase close entry 1
+grading
+entry 1
+No axis is scored on this phase alone.
+
+Hidden from timeline (172 background events):
+71× service.called · 24× clock.advanced · 23× endpoint.called · 23× endpoint.answered · 8× hook.requested · 8× hook.delivered · 6× driver.planned · 6× driver.drained · 3× fault.injected
+Approach
+Curiosity: low · Effort: low
+
+Adjusted down: parts of this run's input did not look like one person working in the page themselves. You explored 7 areas (64 distinct reads, questions or commands; about 6 areas is typical here), 7 before your first finding. Work the scenario yourself, in one tab: that is what these tags measure. Adjusted down: parts of this run's input did not look like one person working in the page themselves. 64 distinct steps (about 10 is typical here), 44 minutes of work (about 25 typical), nothing submitted. Work the scenario yourself, in one tab: that is what these tags measure.
+
+Replay
+Real actions and outcomes from the recorded run log. Raw events · Export ATIF · Export OTel · Export xAPI
+
+Load timeline (35 events)
+Loaded in pages of 50 on demand so large runs open instantly.

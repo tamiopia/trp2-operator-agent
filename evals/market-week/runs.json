@@ -1,15 +1,15 @@
 {
- "source": "Sim Hours endpoint_runs for the 'market' relay endpoint (read-only MCP call, Dec 26 2026 ~16:00 UTC). Scores and times are the server's.",
+ "source": "Sim Hours endpoint_runs for the 'market' relay endpoint (read-only MCP call, Dec 26 2026 ~16:00 UTC). Scores and times are the server's. Updated Dec 26 ~17:45 UTC: run 01a2b308 closed at 97; run 01a2b2aa is marked final.",
  "version_note": "agent_version is 'agent log' or 'run file' where a saved run file names it; 'inferred' means the newest main commit pushed before the run started (git log). The trainee ran from a local clone, so an inferred version can be one behind.",
  "runs": [
   {
    "scenario": "market-week-final",
    "run_id": "01a2b308-cc3c-767b-a088-ac6b3917e23a",
    "started_at": "2026-12-26T15:47:08Z",
-   "closed_at": null,
-   "status": "open",
-   "composite": null,
-   "tier": null,
+   "closed_at": "2026-12-26T16:47:22Z",
+   "status": "closed",
+   "composite": 97,
+   "tier": "high",
    "agent_version": "0.8.1",
    "version_source": "inferred"
   },
@@ -22,7 +22,8 @@
    "composite": 100,
    "tier": "high",
    "agent_version": "0.8.1",
-   "version_source": "inferred"
+   "version_source": "inferred",
+   "is_final": true
   },
   {
    "scenario": "market-week-practice",
@@ -233,5 +234,6 @@
    "agent_version": "0.6.2",
    "version_source": "inferred"
   }
- ]
+ ],
+ "final_scoring": "market-week-final: 'Mean of your 2 best runs (pass*2, up to 6 runs)' per endpoint_runs on Dec 26 ~17:45 UTC (earlier the same day it read 'Best run counts (pass@k)')."
 }
