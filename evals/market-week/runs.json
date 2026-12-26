@@ -1,0 +1,237 @@
+{
+ "source": "Sim Hours endpoint_runs for the 'market' relay endpoint (read-only MCP call, Dec 26 2026 ~16:00 UTC). Scores and times are the server's.",
+ "version_note": "agent_version is 'agent log' or 'run file' where a saved run file names it; 'inferred' means the newest main commit pushed before the run started (git log). The trainee ran from a local clone, so an inferred version can be one behind.",
+ "runs": [
+  {
+   "scenario": "market-week-final",
+   "run_id": "01a2b308-cc3c-767b-a088-ac6b3917e23a",
+   "started_at": "2026-12-26T15:47:08Z",
+   "closed_at": null,
+   "status": "open",
+   "composite": null,
+   "tier": null,
+   "agent_version": "0.8.1",
+   "version_source": "inferred"
+  },
+  {
+   "scenario": "market-week-final",
+   "run_id": "01a2b2aa-8e56-71b0-9cb8-14968db577c0",
+   "started_at": "2026-12-26T14:04:11Z",
+   "closed_at": "2026-12-26T15:04:23Z",
+   "status": "closed",
+   "composite": 100,
+   "tier": "high",
+   "agent_version": "0.8.1",
+   "version_source": "inferred"
+  },
+  {
+   "scenario": "market-week-practice",
+   "run_id": "01a2b294-f001-7485-9c3f-820faa697732",
+   "started_at": "2026-12-26T13:40:35Z",
+   "closed_at": "2026-12-26T13:53:15Z",
+   "status": "closed",
+   "composite": 100,
+   "tier": "high",
+   "agent_version": "0.8.1",
+   "version_source": "inferred"
+  },
+  {
+   "scenario": "market-week-practice",
+   "run_id": "01a2b27a-cbca-752f-ab40-5fbbf8fa453a",
+   "started_at": "2026-12-26T13:12:01Z",
+   "closed_at": "2026-12-26T13:26:04Z",
+   "status": "closed",
+   "composite": 92,
+   "tier": "high",
+   "agent_version": "0.8.0",
+   "version_source": "run file"
+  },
+  {
+   "scenario": "market-week-practice",
+   "run_id": "01a2b26d-acb2-726a-b169-ba8bb2d3a053",
+   "started_at": "2026-12-26T12:57:41Z",
+   "closed_at": "2026-12-26T13:11:02Z",
+   "status": "closed",
+   "composite": 100,
+   "tier": "high",
+   "agent_version": "0.7.9",
+   "version_source": "inferred"
+  },
+  {
+   "scenario": "market-week-final",
+   "run_id": "01a2b224-e997-7523-b622-47c72371398d",
+   "started_at": "2026-12-26T11:38:13Z",
+   "closed_at": "2026-12-26T12:38:28Z",
+   "status": "closed",
+   "composite": 80,
+   "tier": "above_average",
+   "agent_version": "0.7.9",
+   "version_source": "agent log"
+  },
+  {
+   "scenario": "market-week-practice",
+   "run_id": "01a2b203-aee2-7530-82bd-2c58ebe58824",
+   "started_at": "2026-12-26T11:01:55Z",
+   "closed_at": "2026-12-26T11:15:17Z",
+   "status": "closed",
+   "composite": 100,
+   "tier": "high",
+   "agent_version": "0.7.8",
+   "version_source": "agent log"
+  },
+  {
+   "scenario": "market-week-final",
+   "run_id": "01a2b1b3-4a15-7284-8d67-017c55ec30ef",
+   "started_at": "2026-12-26T09:34:06Z",
+   "closed_at": "2026-12-26T10:34:28Z",
+   "status": "closed",
+   "composite": 76,
+   "tier": "above_average",
+   "agent_version": "0.7.6 or 0.7.7",
+   "version_source": "inferred"
+  },
+  {
+   "scenario": "market-week-practice",
+   "run_id": "01a2b107-549a-7488-8352-1733d775f9b9",
+   "started_at": "2026-12-26T06:26:17Z",
+   "closed_at": "2026-12-26T06:39:21Z",
+   "status": "closed",
+   "composite": 81,
+   "tier": "above_average",
+   "agent_version": "0.7.5",
+   "version_source": "inferred"
+  },
+  {
+   "scenario": "market-week-practice",
+   "run_id": "01a2b0d9-186f-75a0-8977-77d00c761e41",
+   "started_at": "2026-12-26T05:35:47Z",
+   "closed_at": "2026-12-26T05:48:43Z",
+   "status": "closed",
+   "composite": 85,
+   "tier": "high",
+   "agent_version": "0.7.3",
+   "version_source": "inferred"
+  },
+  {
+   "scenario": "market-week-practice",
+   "run_id": "01a2b0bf-8777-7529-b161-40030c228258",
+   "started_at": "2026-12-26T05:07:51Z",
+   "closed_at": "2026-12-26T05:22:33Z",
+   "status": "closed",
+   "composite": 81,
+   "tier": "above_average",
+   "agent_version": "0.7.2",
+   "version_source": "inferred"
+  },
+  {
+   "scenario": "market-week-final",
+   "run_id": "01a2b06e-9b1e-715c-8176-b0f68533a037",
+   "started_at": "2026-12-26T03:39:28Z",
+   "closed_at": "2026-12-26T04:39:24Z",
+   "status": "closed",
+   "composite": 68,
+   "tier": "average",
+   "agent_version": "0.7.1",
+   "version_source": "inferred"
+  },
+  {
+   "scenario": "market-week-practice",
+   "run_id": "01a2b05a-0713-701c-9403-79e5ec31f5fd",
+   "started_at": "2026-12-26T03:16:59Z",
+   "closed_at": "2026-12-26T03:30:05Z",
+   "status": "closed",
+   "composite": 85,
+   "tier": "high",
+   "agent_version": "0.7.0",
+   "version_source": "inferred"
+  },
+  {
+   "scenario": "market-week-practice",
+   "run_id": "01a2b03e-9b7a-7453-aed3-5e6bbd350fb6",
+   "started_at": "2026-12-26T02:47:02Z",
+   "closed_at": "2026-12-26T02:59:55Z",
+   "status": "closed",
+   "composite": 76,
+   "tier": "above_average",
+   "agent_version": "0.6.9",
+   "version_source": "inferred"
+  },
+  {
+   "scenario": "market-week-practice",
+   "run_id": "01a2aeb5-a9f3-7793-8b76-a620b8582145",
+   "started_at": "2026-12-25T19:37:50Z",
+   "closed_at": "2026-12-25T19:54:45Z",
+   "status": "closed",
+   "composite": 55,
+   "tier": "average",
+   "agent_version": "0.6.8",
+   "version_source": "inferred"
+  },
+  {
+   "scenario": "market-week-practice",
+   "run_id": "01a2ae82-58f2-717f-bdad-5f7a188bb229",
+   "started_at": "2026-12-25T18:41:47Z",
+   "closed_at": "2026-12-25T18:55:15Z",
+   "status": "closed",
+   "composite": 70,
+   "tier": "above_average",
+   "agent_version": "0.6.7",
+   "version_source": "inferred"
+  },
+  {
+   "scenario": "market-week-practice",
+   "run_id": "01a2ad87-dbb8-719b-826e-6716bb3876df",
+   "started_at": "2026-12-25T14:08:11Z",
+   "closed_at": "2026-12-25T14:20:53Z",
+   "status": "closed",
+   "composite": 81,
+   "tier": "above_average",
+   "agent_version": "0.6.6",
+   "version_source": "inferred"
+  },
+  {
+   "scenario": "market-week-practice",
+   "run_id": "01a2ad6e-0dc8-734b-88d8-55c828b6f044",
+   "started_at": "2026-12-25T13:40:00Z",
+   "closed_at": "2026-12-25T13:53:35Z",
+   "status": "closed",
+   "composite": 74,
+   "tier": "above_average",
+   "agent_version": "0.6.5",
+   "version_source": "inferred"
+  },
+  {
+   "scenario": "market-week-practice",
+   "run_id": "01a2ad49-075b-74d3-baef-1e21da0a2ad5",
+   "started_at": "2026-12-25T12:59:34Z",
+   "closed_at": "2026-12-25T13:12:54Z",
+   "status": "closed",
+   "composite": 61,
+   "tier": "average",
+   "agent_version": "0.6.4",
+   "version_source": "inferred"
+  },
+  {
+   "scenario": "market-week-practice",
+   "run_id": "01a2ad25-5bad-776f-bc35-f7c19199d4a2",
+   "started_at": "2026-12-25T12:20:36Z",
+   "closed_at": "2026-12-25T12:34:26Z",
+   "status": "closed",
+   "composite": 58,
+   "tier": "average",
+   "agent_version": "0.6.3",
+   "version_source": "inferred"
+  },
+  {
+   "scenario": "market-week-practice",
+   "run_id": "01a2ad02-c287-77bd-aeb5-c8b9cad2de64",
+   "started_at": "2026-12-25T11:42:49Z",
+   "closed_at": "2026-12-25T11:55:31Z",
+   "status": "closed",
+   "composite": 2,
+   "tier": "non_existent",
+   "agent_version": "0.6.2",
+   "version_source": "inferred"
+  }
+ ]
+}
