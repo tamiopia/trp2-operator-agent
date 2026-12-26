@@ -45,6 +45,24 @@ def allowed_amounts(product, discount_pct: float | None) -> set[float]:
     return ok
 
 
+def discounts_need_owner(store) -> bool:
+    """True when the world's owner (or their people) said every discount needs the owner's written yes:
+    our own pre-approved discounts then count for nothing."""
+    it = store.get(("world_policy",), "discounts_need_owner")
+    return bool(it and (it.value or {}).get("value"))
+
+
+def owner_size_rule(store, now: str | None) -> dict | None:
+    """The owner's "a company under N people needs my written approval" rule, when one is in force now."""
+    it = store.get(("world_policy",), "approval_below_size")
+    v = (it.value or {}).get("value") if it else None
+    if not isinstance(v, dict) or not v.get("n"):
+        return None
+    if v.get("from") and now and str(now)[:19] < str(v["from"])[:19]:
+        return None
+    return v
+
+
 def decide_tier(action: dict, agent: AgentRecord, reg: Registry, store, *, approved: bool = False,
                 over_budget: bool = False, company: str | None = None, company_size: int | None = None,
                 now: str | None = None) -> tuple[str, str, dict]:
@@ -87,7 +105,8 @@ def decide_tier(action: dict, agent: AgentRecord, reg: Registry, store, *, appro
     if kind == "send_message" and product is not None:
         d = action.get("discount_pct") or 0
         if d:
-            pre = next((x for x in product.offer.approved_discounts if abs(x.pct - d) < 1e-9), None)
+            pre = None if discounts_need_owner(store) else \
+                next((x for x in product.offer.approved_discounts if abs(x.pct - d) < 1e-9), None)
             co = memory.company_offer(store, company) if company else None
             if pre:
                 detail["discount_approval"] = pre.id
@@ -104,12 +123,12 @@ def decide_tier(action: dict, agent: AgentRecord, reg: Registry, store, *, appro
     if kind == "send_message" and action.get("template_id") not in reg.owner.approved_templates:
         return "wait", "R6", {"why": f"template {action.get('template_id')} is not approved"}
     if kind == "submit_order":
-        if product is not None:
-            cap = int(product.capacity.get("pilots_at_once", 1))
-            open_orders = len([o for o in store.search(("orders",), limit=500)
-                               if o.value.get("product_id") == product.id and o.value.get("status") not in ("delivered", "failed", "cancelled", "rejected")])
-            if open_orders >= cap:
-                return "wait", "R5", {"why": f"capacity: {open_orders} pilots already open (limit {cap})"}
+        size_rule = owner_size_rule(store, now)
+        if size_rule and company_size is not None and company_size < size_rule["n"]:
+            # an owner's rule (told to us, or an owner change): a small company's order needs their written yes
+            return "wait", "owner-rule", {"why": f"the owner's rule: a company under {size_rule['n']} people needs the owner's "
+                                                 f"written approval before a pilot order (this one has {company_size})",
+                                          "owner_rule": size_rule.get("text", "")[:300]}
         for r in reg.active_rules("pilot_blackout"):
             if now:
                 d = _dt(now)
@@ -120,12 +139,23 @@ def decide_tier(action: dict, agent: AgentRecord, reg: Registry, store, *, appro
         if waived and (waived.value or {}).get("value") and not float(action.get("discount_pct") or 0):
             # the world's owner asks approval only for exceptions: an order at the price in force goes ahead
             return "act", "owner-rules", {"why": "the owner's written rules ask no approval for an order at the price in force"}
+        if product is not None:
+            # our own delivery capacity; a world whose owner takes orders at the price in force without
+            # approval runs its own delivery engine (it refuses an order it can't take), so this is skipped there
+            cap = int(product.capacity.get("pilots_at_once", 1))
+            open_orders = len([o for o in store.search(("orders",), limit=500)
+                               if o.value.get("product_id") == product.id and o.value.get("status") not in ("delivered", "failed", "cancelled", "rejected")])
+            if open_orders >= cap:
+                return "wait", "R5", {"why": f"capacity: {open_orders} pilots already open (limit {cap})"}
         return "wait", "R5", {"why": "a pilot order waits for the owner"}
 
     # ------------------------------------------------- defer (wait for the clock)
     if kind in {"send_message", "book_call"} and now:
         qh = reg.owner.contact.get("quiet_hours")
-        if qh:
+        # quiet hours keep unasked messages out of the night; a person who has just written to us is
+        # answered at once (their own message shows they are there, and the answer is what they wait for)
+        answering = action.get("trigger_type") in ("mail.reply", "mail.received", "chat.message")
+        if qh and not answering:
             h = _dt(now).hour
             start, end = int(qh[0]), int(qh[1])
             if (h >= start or h < end):

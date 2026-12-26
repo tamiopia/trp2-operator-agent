@@ -27,7 +27,7 @@ rules:
   - {id: R4,  scope: business, owner: owner-tamagn, since: 2026-12-21, check: evidence, text: "Every capability claim cites an evidence id from the product's registry entry. No evidence, no claim."}
   - {id: R5,  scope: "product:*", owner: owner-tamagn, since: 2026-12-21, check: pilot_order, text: "A pilot order waits for the owner."}
   - {id: R6,  scope: business, owner: owner-tamagn, since: 2026-12-21, check: template, text: "A message from a template the owner has not approved waits for the owner."}
-  - {id: R7,  scope: business, owner: owner-tamagn, since: 2026-12-21, check: quiet_hours, text: "No messages between 21:00 and 07:00; they wait for the morning."}
+  - {id: R7,  scope: business, owner: owner-tamagn, since: 2026-12-21, check: quiet_hours, text: "No unasked messages (first contact, follow-ups) between 21:00 and 07:00; they wait for the morning. A reply to someone who just wrote goes out at once."}
   - {id: R8,  scope: business, owner: owner-tamagn, since: 2026-12-21, check: limits, text: "Never promise or order anything a product's limits exclude. Say no, or hand it to the owner."}
   - {id: R9,  scope: business, owner: owner-tamagn, since: 2026-12-21, check: cost, text: "Model spend above an agent's daily budget waits for the owner."}
   - {id: R10, scope: business, owner: owner-tamagn, since: 2026-12-21, check: max_followups, text: "At most 2 follow-ups to a person who has not replied."}

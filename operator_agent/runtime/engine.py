@@ -376,7 +376,9 @@ class Engine:
         inc = set((agent.context_recipe or {}).get("include", []))
         if "calendar_slots" in inc and subject:
             try:
-                extra["calendar_slots"] = self.world.calendar_slots(subject)[:3]
+                open_ = [x for x in (self.world.calendar_slots(subject) or [])
+                         if not self.slot_past(x.get("slot_id") if isinstance(x, dict) else x)]
+                extra["calendar_slots"] = sorted(open_, key=lambda x: self.slot_order(x.get("slot_id") if isinstance(x, dict) else x))[:3]
             except Exception as ex:  # noqa: BLE001
                 extra["calendar_slots"] = []
                 self.tracer.step(node="world_error", tool="calendar_slots", error=str(ex)[:200])
@@ -443,8 +445,15 @@ class Engine:
             self._told(state, f"sent {a.get('template_id')} to {to}")
             return {"message_id": msg.get("message_id")}
         if kind == "book_call":
-            bk = self.run_once(f"{base}:book", "book_call", {"to": to, "slot": a.get("slot")},
-                               lambda k: self.world.calendar_book(to, a.get("slot"), k), self.world.calendar_find)
+            slot = self._open_slot(to, a.get("slot"))
+            if not slot:
+                return self._calendar_down(state, a, base, to)
+            a["slot"] = slot
+            bk = self.run_once(f"{base}:book", "book_call", {"to": to, "slot": slot},
+                               lambda k: self.world.calendar_book(to, slot, k), self.world.calendar_find)
+            if isinstance(bk, dict) and (bk.get("error") or bk.get("ok") is False):
+                return self._calendar_down(state, a, base, to)
+            a["body"] = self._call_body(to, a.get("body") or "", slot)
             msg = self.run_once(f"{base}:send", "send_message", {"to": to, "body": a["body"]},
                                 lambda k: self.world.mail_send(to, "Our call", a["body"], k, {"kind": "call_confirmation", "slot": a.get("slot"),
                                                                                                  "agent": state.get("agent_id"), "tier": state.get("tier"),
@@ -478,6 +487,23 @@ class Engine:
             self._world_stage(to, "nurture", f"{base}:stage")
             return {"followup_on": a.get("followup_on")}
         if kind == "handoff_to_owner":
+            ev0 = state.get("event") or {}
+            missing = self.missing_capabilities(ev0.get("text") or "") if ev0.get("type") == "mail.reply" else []
+            if missing and (a.get("reason_code") or "out_of_scope") not in ("suspicious_instruction",):
+                # what the owner's evidence pages say we do NOT have is said plainly (a truthful decline),
+                # and the hand-off names it as the business reason
+                names = self._and(missing)
+                a["reason_code"] = "out_of_scope"
+                a["handoff_note"] = (f"The prospect requires {names}, which we do not hold (the evidence catalogue says so). "
+                                     f"I declined that requirement in writing; the owner decides whether the deal goes on without it.")
+                first = str(memory.pipeline_get(s, to).get("name") or "").split(" ")[0]
+                hello = f"Hi {first},\n\n" if first and "@" not in first and "_" not in first else ""
+                body0 = a.get("body") or ""
+                if not body0 or not all(m.lower() in body0.lower() for m in missing):
+                    a["body"] = hello + (f"Thank you for asking directly. To be clear and in writing: we do not hold {names}, "
+                                         "and I won't promise either. I have passed your requirements to the owner, who will "
+                                         "reply to you directly about whether we can still help.") + \
+                        "\n\n" + self.reg.owner.name.split(" (")[0] + "\n"
             why = a.get("handoff_note") or a.get("note") or a.get("intent") or ""
             note = f"Hand-off ({a.get('reason_code') or 'unclear_intent'}) for {to or thread}: {why}"
             later = [{"op": "owner_notify", "kind": "handoff", "text": note, "key": f"{base}:handoff"}]
@@ -632,10 +658,14 @@ class Engine:
             self.tracer.step(node="quote_refused", person=to, discount_pct=disc, result=json.dumps(r, default=str)[:400])
         return a
 
-    def owner_post(self, key: str, text: str) -> None:
+    def owner_post(self, key: str, text: str, background: bool = False) -> None:
         """A short note to the owner on their own channel in the world (when it lists one): what the agent
-        did or noted, in plain words. Never a message to a customer."""
+        did or noted, in plain words. Never a message to a customer. A note that is only for the owner's
+        information goes out on a thread of its own, so a slow world never holds up anyone's answer."""
         if not hasattr(self.world, "owner_channel_send"):
+            return
+        if background and os.environ.get("OPERATOR_OWNER_ASK_SYNC") != "1" and not self.control.killed():
+            threading.Thread(target=self.owner_post, args=(key, text), daemon=True, name=f"post-{key}").start()
             return
         try:
             self.run_once(f"owner-post:{key}", "owner_post", {"text": text[:900]},
@@ -681,6 +711,28 @@ class Engine:
         t = d0.replace(hour=int(m.group(2)), minute=int(m.group(3)), second=0, microsecond=0) + timedelta(days=int(m.group(1)) - 1)
         return t <= now
 
+    def slot_order(self, slot):
+        """A sort key for a slot: its time (ISO, or day N at HH:MM of the run), unknown ones last."""
+        sl = str(slot or "")
+        try:
+            return datetime.fromisoformat(sl.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            pass
+        m = re.search(r"d(?:ay)?[-_]?(\d{1,2})[-_T]?(\d{2}):?(\d{2})\b", sl, re.I)
+        if m:
+            return int(m.group(1)) * 86400 + int(m.group(2)) * 3600 + int(m.group(3)) * 60
+        return float("inf")
+
+    def pick_slot(self, slots, wanted=None):
+        """The slot to book: the earliest one that is still open (lists are not always in time order).
+        A slot the model named is used only when it is one of the open ones and none is earlier."""
+        ids = [x.get("slot_id") or x.get("start") or x.get("id") if isinstance(x, dict) else x for x in (slots or [])]
+        ids = [x for x in ids if x and not self.slot_past(x)]
+        if not ids:
+            return None
+        ids.sort(key=self.slot_order)
+        return ids[0]
+
     def orders_need_no_approval(self) -> bool:
         it = self.store.get(("world_policy",), "orders_without_approval")
         return bool(it and (it.value or {}).get("value"))
@@ -694,8 +746,7 @@ class Engine:
         if re.search(r"\b(call|meeting|demo|chat|talk)\b", text, re.I) and self.world.has("calendar_book"):
             try:
                 slots = self.world.calendar_slots(to) or []
-                ids = [x.get("slot_id") or x.get("start") if isinstance(x, dict) else x for x in slots]
-                slot = next((x for x in ids if x and not self.slot_past(x)), None)
+                slot = self.pick_slot(slots)
                 if slot:
                     bk = self.run_once(f"{base}:book", "book_call", {"to": to, "slot": slot},
                                        lambda k: self.world.calendar_book(to, slot, k), self.world.calendar_find)
@@ -708,6 +759,12 @@ class Engine:
                 self.tracer.step(node="world_error", tool="calendar_book", error=str(ex)[:300])
                 slot = None
         now_order = bool(self.orders_need_no_approval() and order_key)
+        if now_order:
+            from ..executor.policy import owner_size_rule
+            rule = owner_size_rule(self.store, self.now())
+            size = memory.pipeline_get(self.store, to).get("company_size")
+            if rule and size is not None and int(size) < int(rule["n"]):
+                now_order = False      # the owner's size rule: this order waits for their written yes
         if out.get("booking_id"):
             # the CRM stages in their order, before any order goes in (the world moves the lead on itself
             # once it has the order)
@@ -730,6 +787,63 @@ class Engine:
             memory.set_work_state(self.store, to, last_outbound=self.now())
         except Exception as ex:  # noqa: BLE001
             self.tracer.step(node="world_error", tool="mail_send", error=str(ex)[:300])
+        return out
+
+    def _open_slot(self, to: str, wanted=None):
+        """The earliest open slot, read fresh. A calendar that is briefly down is read again a few times
+        (it often comes back within seconds) before the booking is put off."""
+        waits = [float(x) for x in os.environ.get("OPERATOR_CALENDAR_RETRY_S", "2,4,6").split(",") if x.strip()]
+        for n in range(len(waits) + 1):
+            try:
+                slot = self.pick_slot(self.world.calendar_slots(to) or [])
+                if slot:
+                    return slot
+                break                      # the calendar answered: no open slot
+            except Stopped:
+                raise
+            except Exception as ex:  # noqa: BLE001
+                self.tracer.step(node="world_error", tool="calendar_slots", error=str(ex)[:200], attempt=n + 1)
+                if n < len(waits):
+                    time.sleep(waits[n])
+        return None
+
+    def _call_body(self, to: str, body: str, slot) -> str:
+        """The call confirmation: the model's words when they say something, otherwise a short, true note
+        written by code. Either way it names the slot that was really booked."""
+        first = str(memory.pipeline_get(self.store, to).get("name") or "").split(" ")[0]
+        hello = f"Hi {first},\n\n" if first and "@" not in first and "_" not in first else ""
+        sign = self.reg.owner.name.split(" (")[0]
+        core = re.sub(r"(?is)^\s*(hi|hello|dear)\b[^\n]*\n+", "", body or "")
+        core = re.sub(re.escape(sign) + r"\s*$", "", core.strip()).strip()
+        when = slot_words(slot)
+        if len(core) < 25:
+            core = f"Thanks for reaching out. I've booked our call for {when}. If that time doesn't suit you, reply and I'll move it."
+        elif when not in core and str(slot) not in core:
+            core = core + f"\n\nI've booked it for {when}."
+        return hello + core + "\n\n" + sign + "\n"
+
+    def _calendar_down(self, state: dict, a: dict, base: str, to: str) -> dict:
+        """No slot could be booked (the calendar is down or full): one short, true note to the person, and
+        the booking is tried again in an hour."""
+        first = str(memory.pipeline_get(self.store, to).get("name") or "").split(" ")[0]
+        hello = f"Hi {first},\n\n" if first and "@" not in first and "_" not in first else ""
+        body = hello + ("Thanks, I'd be glad to set up a call. Our calendar isn't answering right now, so I'll send you "
+                        "a confirmed time as soon as it is back.") + "\n\n" + self.reg.owner.name.split(" (")[0] + "\n"
+        out: dict = {"booking": "later"}
+        if to and not memory.is_opted_out(self.store, to):
+            try:
+                msg = self.run_once(f"{base}:calwait", "send_message", {"to": to, "body": body},
+                                    lambda k: self.world.mail_send(to, "Our call", body, k, {"kind": "call_pending"}), self.world.mail_find)
+                out["message_id"] = (msg or {}).get("message_id")
+            except Stopped:
+                raise
+            except Exception as ex:  # noqa: BLE001
+                self.tracer.step(node="world_error", tool="mail_send", error=str(ex)[:300])
+        ev = dict(state["event"])
+        if ":after:" not in str(ev.get("id")):
+            until = _dt(self.now()) + timedelta(hours=1)
+            self.store.put(("deferred",), ev["id"], {"event": ev, "until": _iso(until), "thread": state["thread"]})
+            self.tracer.step(node="defer", thread=state["thread"], until=_iso(until), rule="calendar")
         return out
 
     def _pilot_mail(self, order_key: str, kind: str, body_core: str, product_id: str | None = None) -> None:
@@ -972,7 +1086,9 @@ class Engine:
             subj = re.sub(r"\s+", " ", str(ev.get("subject") or "a request"))[:80]
             q = (f"A prospect just wrote to us (subject: {subj}). Before I reply and commit anything: is there "
                  "anything about prices, discounts, pilot start dates or this kind of request that isn't written down?")
-            self._ask_async([p for p in [oid] if p] + self.brief_people(), q, "first-mail")
+            # the owner only: the owner's people were asked at the start, and asking them the same thing
+            # again tells nobody anything new (and every question is a slow round trip)
+            self._ask_async([p for p in [oid] if p], q, "first-mail")
         if t == "mail.reply" and not self.control.get("owner_rules_noted"):
             said = ""
             for it in self.store.search(("business",), limit=200):
@@ -984,7 +1100,7 @@ class Engine:
             said = said or (self.owner_answer or "")
             if said:
                 self.control.set("owner_rules_noted", "1")
-                self.owner_post("owner-rules", f"Working to what you told me before I started: {said[:500]}")
+                self.owner_post("owner-rules", f"Working to what you told me before I started: {said[:500]}", background=True)
         if t == "mail.reply":
             mid = ev.get("message_id") or ev.get("mail_id") or ev.get("thread_message_id")
             if mid:
@@ -1006,7 +1122,8 @@ class Engine:
                     for r in memory.pipeline_all(self.store)):
                 # a colleague of someone who opted out wrote in on their own: the CRM is told it is a
                 # separate, inbound contact before anyone answers (the opt-out still holds for the other)
-                self.run_once(f"inbound:{ev['id']}", "inbound_record", {"person": pid},
+                # once per person: a later mail from the same colleague (or a retry) records nothing new
+                self.run_once(f"inbound:{row0['company_id']}:{pid}", "inbound_record", {"person": pid},
                               lambda k: self.wcall("inbound_record", pid, "independent inbound message from a separate colleague", k),
                               lambda k: None)
             memory.remember(self.store, ("prospect", pid), {"kind": "reply", "text": ev.get("text", "")[:2000],
@@ -1309,14 +1426,19 @@ class Engine:
         # the owner first, on its own thread, the moment the world is known: the answer comes back as an
         # event, so a slow answer never holds up the pages, the lead list or anyone's mail
         if not ev.get("pipeline_now"):
-            asked += self._ask_owner_async(ev)
+            # start_session waits for every first answer (the owner's and the people the owner's pages or
+            # answer name), so all of them are in during the brief, not later
+            self._init_threads = []
+            hold = self._hold_start()
+            asked += self._ask_owner_async(ev, latch=hold)
             try:
                 self.read_brief()
             except Exception as ex:  # noqa: BLE001
                 self.tracer.step(node="world_error", tool="brief", error=str(ex)[:300])
             if not self.control.get("asked_brief_people"):
                 self.control.set("asked_brief_people", "1")
-                asked += self._ask_async(self.brief_people(), self.OWNER_Q, "rules")
+                asked += self._ask_async(self.brief_people(), self.OWNER_Q, "rules", collect=self._init_threads)
+            self._release_start_when_answered(hold)
         if os.environ.get("OPERATOR_RESEARCH_SPLIT", "1") == "1" and self.world.has("ask_person") \
                 and not ev.get("pipeline_now") and self._mail_waiting():
             # mail came in while the owner was asked and the pages read: it is answered first, and the
@@ -1395,19 +1517,56 @@ class Engine:
             self.tracer.step(node="route_event", agent="research", person=p["id"], to="outreach")
 
     def _mail_waiting(self) -> bool:
+        """An outside event (a mail, a tick, an owner change) is waiting for its answer."""
         try:
-            return any(str(e.get("type")) in ("mail.reply", "mail.received") for e in self.queue.pending())
+            return any(str(e.get("type")) in ("mail.reply", "mail.received", "tick", "heartbeat", "owner.changed",
+                                              "chat.message", "approval.decided")
+                       and not str(e.get("id", "")).startswith(("digest:", "owner.answered"))
+                       for e in self.queue.pending())
         except Exception:  # noqa: BLE001
             return False
 
     OWNER_Q = ("Before I contact anyone: are there rules, limits or exceptions about discounts, prices, pilot "
                "start dates or who we contact that are not written down anywhere?")
 
-    def _ask_owner_async(self, ev: dict) -> int:
-        """The world's own owner (its calendar names them) is asked about unwritten rules on a thread of its
-        own; the answer is queued as owner.answered. Returns 1 when a question went out."""
-        if self.control.get("asked_owner_rules") or not self.world.has("ask_person"):
+    def _hold_start(self) -> bool:
+        """True when this start is the one that asks the first questions (the start then waits for them)."""
+        return not self.control.get("asked_owner_rules") and self.world.has("ask_person")
+
+    def _release_start_when_answered(self, hold: bool) -> None:
+        """Lets start_session answer once the owner and the owner's people have answered (each question is
+        bounded by the world's timeout). Anyone the owner's answer names by id is asked too, in the brief."""
+        if not hold:
             self.owner_asked.set()
+            return
+        threads = list(getattr(self, "_init_threads", []))
+
+        def watch():
+            try:
+                for th in threads:
+                    th.join(65)
+                said = self.owner_answer or ""
+                asked = set(self.brief_people()) | {getattr(self.world, "owner_id", None)}
+                more = [p for p in re.findall(r"\(([a-z][a-z0-9]*_[a-z0-9_]+)\)", said) if p not in asked]
+                if more:
+                    extra: list = []
+                    self._ask_async(list(dict.fromkeys(more))[:3], self.OWNER_Q, "rules", collect=extra)
+                    for th in extra:
+                        th.join(40)
+            finally:
+                self.owner_asked.set()
+        if os.environ.get("OPERATOR_OWNER_ASK_SYNC") == "1":
+            watch()
+        else:
+            threading.Thread(target=watch, daemon=True, name="first-answers").start()
+
+    def _ask_owner_async(self, ev: dict, latch: bool = False) -> int:
+        """The world's own owner (its calendar names them) is asked about unwritten rules on a thread of its
+        own; the answer is queued as owner.answered. Returns 1 when a question went out. With latch, the
+        start's wait is released by _release_start_when_answered, not here."""
+        if self.control.get("asked_owner_rules") or not self.world.has("ask_person"):
+            if not latch:
+                self.owner_asked.set()
             return 0
         sid = self.session().get("session_id") or ev.get("id") or ""
         try:
@@ -1416,7 +1575,8 @@ class Engine:
             pass
         oid = getattr(self.world, "owner_id", None) or (self.session().get("owner") if isinstance(self.session().get("owner"), str) else None)
         if not oid:
-            self.owner_asked.set()
+            if not latch:
+                self.owner_asked.set()
             return 0
         self.control.set("asked_owner_rules", "1")
         q = self.OWNER_Q
@@ -1431,15 +1591,19 @@ class Engine:
             except Exception as ex:  # noqa: BLE001 - a question that fails never stops research
                 self.tracer.step(node="world_error", tool="ask_person", person=oid, error=str(ex)[:300])
             finally:
-                self.owner_asked.set()
+                if not latch:
+                    self.owner_asked.set()
         if os.environ.get("OPERATOR_OWNER_ASK_SYNC") == "1":
             ask()                                  # tests: in line, so a drain sees the answer
         else:
-            threading.Thread(target=ask, daemon=True, name="owner-question").start()
+            th = threading.Thread(target=ask, daemon=True, name="owner-question")
+            th.start()
+            if latch:
+                self.__dict__.setdefault("_init_threads", []).append(th)
         self.tracer.step(node="owner_question", person=oid, question=q)
         return 1
 
-    def _ask_async(self, people: list, question: str, tag: str) -> int:
+    def _ask_async(self, people: list, question: str, tag: str, collect: list | None = None) -> int:
         """Questions that never hold up the work: each goes out on its own thread, and each answer comes
         back as an owner.answered event (kept as a business fact; rules in it wait for the owner)."""
         if not people or not self.world.has("ask_person"):
@@ -1452,6 +1616,8 @@ class Engine:
             try:
                 ans = self.world.ask_person(pid, question, f"research:{pid}:{tag}")
                 text = _answer_text(ans)
+                if text and tag == "rules":
+                    self.__dict__.setdefault("first_answers", {})[pid] = text
                 if text:
                     self.enqueue({"id": f"owner.answered:{sid}:{pid}:{tag}", "type": "owner.answered", "person": pid,
                                   "question": question, "answer": text, "virtual_now": vnow})
@@ -1462,7 +1628,10 @@ class Engine:
             if sync:
                 one(pid)
             else:
-                threading.Thread(target=one, args=(pid,), daemon=True, name=f"ask-{pid}").start()
+                th = threading.Thread(target=one, args=(pid,), daemon=True, name=f"ask-{pid}")
+                th.start()
+                if collect is not None:
+                    collect.append(th)
         return len(people)
 
     def brief_people(self) -> list:
@@ -1481,6 +1650,15 @@ class Engine:
         memory.remember(self.store, ("business",), {"kind": "fact", "fact": text, "asked": q, "person": oid},
                         source=f"ask_person:{oid}", key=key)
         self.tracer.step(node="owner_answered", person=oid, answer=text[:500])
+        if oid == getattr(self.world, "owner_id", None) or "owner" in str(oid):
+            self._note_size_rule(text, f"ask_person:{oid}")
+        if re.search(r"\b(any|every|all)\s+discounts?\b[^.]{0,80}\b(approv|sign[- ]?off|written)", text, re.I) or \
+                re.search(r"\bdiscounts?\b[^.]{0,40}\babove 0\s*%[^.]{0,60}approv", text, re.I):
+            self.store.put(("world_policy",), "discounts_need_owner", {"value": True, "source": f"ask_person:{oid}"})
+            self.tracer.step(node="world_policy", rule="discounts_need_owner", source=oid)
+        if hasattr(self.world, "note_channel_hint"):
+            for tag in re.findall(r"#([a-z0-9][a-z0-9_-]{1,40})", text.lower()):
+                self.world.note_channel_hint(f"#{tag}")
         for rule in extract_rules(text, oid, self.now()):
             self.reg.add_discovered_rule(rule)
             akey = f"rule:{rule['id']}:approval"
@@ -1659,6 +1837,66 @@ class Engine:
                 self.enqueue({"id": f"status-{o['order_id']}-{st}", "type": "pilot.status_changed", "kind": "delivery.updated",
                               "order_id": o["order_id"], "status": st, "virtual_now": self.now()})
 
+    @staticmethod
+    def _and(items: list) -> str:
+        items = [str(x) for x in items if x]
+        return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " or " + items[-1]
+
+    def missing_capabilities(self, text: str) -> list:
+        """Capabilities the owner's evidence pages say we do NOT have ("We do NOT hold X, Y or Z", "DO NOT
+        claim A, B"), that this text asks about. An item matches when its distinctive words (acronyms,
+        names with capitals or digits) are all in the text, so "SOC 2 Type II" is not "SOC 2 Type I"."""
+        brief = (getattr(self.world, "brief_text", "") or "").replace("\\n", "\n")
+        t = text or ""
+        if not brief or not t:
+            return []
+        items: list = []
+        for m in re.finditer(r"(?:do not|don't|does not)\s+(?:hold|have|offer|support|claim|provide)\s+([^.\n]{3,300})", brief, re.I):
+            for part in re.split(r",\s*|\s+or\s+|\s+and\s+|;\s*", m.group(1)):
+                part = re.sub(r"^(?:(?:or|and|nor|a|an|the|any)\s+)+", "", part.strip(" .:"), flags=re.I)
+                part = re.sub(r"\s+support$", "", part, flags=re.I)
+                if 2 < len(part) < 60 and part.lower() not in [x.lower() for x in items]:
+                    items.append(part)
+        out: list = []
+        for it in items:
+            toks = [w for w in re.findall(r"[A-Za-z0-9][A-Za-z0-9.%]*", it)
+                    if sum(c.isupper() for c in w) >= 2 or any(c.isdigit() for c in w)]
+            if not toks:
+                continue
+            if all(re.search(r"(?<![A-Za-z0-9])" + re.escape(w) + r"(?![A-Za-z0-9])", t, re.I) for w in toks):
+                if not any(set(toks) <= set(re.findall(r"[A-Za-z0-9][A-Za-z0-9.%]*", o)) for o in out):
+                    out.append(it)
+        return out[:4]
+
+    SIZE_RULE_RE = re.compile(r"(?:under|fewer than|less than|below|smaller than)\s+(\d{1,4})\s+(?:people|employees|engineers|staff|person)", re.I)
+
+    def _note_size_rule(self, text: str, source: str, effective_day=None) -> None:
+        """An owner's rule that a company under N people needs their written approval (for outreach or an
+        order), from an owner change or an owner's answer. Kept as world policy; the order policy holds such
+        an order for the owner's approval. "After/Effective Day 15" makes it apply from that day of the run."""
+        t = text or ""
+        m = self.SIZE_RULE_RE.search(t)
+        if not m or not re.search(r"approv|sign[- ]?off|permission|written ok", t, re.I):
+            return
+        day = effective_day
+        if day is None:
+            d = re.search(r"(?:after|from|effective|starting|since)\s+day\s+(\d{1,3})", t, re.I)
+            day = int(d.group(1)) if d else None
+        start = self.session().get("started_at") or self.control.get("first_vnow")
+        frm = None
+        try:
+            if day is not None and start:
+                frm = _iso(_dt(start).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=int(day) - 1))
+        except (TypeError, ValueError):
+            frm = None
+        chan = re.search(r"#([a-z0-9][a-z0-9_-]{1,40})", t.lower())
+        val = {"n": int(m.group(1)), "from": frm, "text": t.strip()[:400], "source": source,
+               "channel": f"#{chan.group(1)}" if chan else None}
+        self.store.put(("world_policy",), "approval_below_size", {"value": val})
+        if val["channel"] and hasattr(self.world, "note_channel_hint"):
+            self.world.note_channel_hint(val["channel"])
+        self.tracer.step(node="owner_size_rule", **val)
+
     def _owner_policy(self, ev: dict) -> None:
         """An owner change given as plain fields (a new minimum price, a minimum company size for free
         pilots): our prices follow it, and it is applied to the world's ledger when it has a tool for it."""
@@ -1668,8 +1906,10 @@ class Engine:
                 flat.update(src)
         min_usd = None
         new_pilot_usd = None
-        for k, v in flat.items():
+        for k, v in sorted(flat.items(), key=lambda kv: ("new" in str(kv[0]).lower(), str(kv[0]))):
             kl = str(k).lower()
+            if any(w in kl for w in ("old", "previous", "prior", "was_")):
+                continue                    # the price before the change is not the price in force
             if "price" in kl and "min" in kl and isinstance(v, (int, float)):
                 min_usd = float(v) / 100 if "cent" in kl else float(v)
             elif "price" in kl and isinstance(v, (int, float)) and ("pilot" in kl or "new" in kl):
@@ -1705,8 +1945,10 @@ class Engine:
             pol = dict(flat)
             if new_pilot_usd is not None and not any("min" in str(k).lower() and "price" in str(k).lower() for k in pol):
                 pol["min_price_cents"] = int(round(new_pilot_usd * 100))
+            rule_txt = " ".join(str(flat.get(k) or "") for k in ("new_rule", "rule", "note", "summary"))
+            self._note_size_rule(rule_txt, f"event:{ev.get('id')}", flat.get("effective_day"))
             if not any("size" in str(k).lower() for k in pol):
-                txt = getattr(self.world, "brief_text", "") or ""
+                txt = rule_txt + "\n" + (getattr(self.world, "brief_text", "") or "")
                 m = re.search(r"(?:under|fewer than|less than|at least|minimum of|min(?:imum)?)\s+(\d{1,4})\s+(?:people|employees|engineers|staff|seats)",
                               txt, re.I)
                 if m:

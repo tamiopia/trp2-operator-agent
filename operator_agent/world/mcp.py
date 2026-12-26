@@ -984,13 +984,19 @@ class McpWorld(World):
         learned = getattr(self, "_chan_ok", {})
         self._chan_ok = learned
         bad = self.__dict__.setdefault("_chan_bad", set())
-        tags = list(dict.fromkeys(re.findall(r"#([a-z0-9][a-z0-9_-]{1,40})", self.brief_text.lower())))
+        hints = [h.lstrip("#") for h in self.__dict__.get("_chan_hints", [])]
+        tags = list(dict.fromkeys(hints + re.findall(r"#([a-z0-9][a-z0-9_-]{1,40})", self.brief_text.lower())))
         named = self._team_channels(prefer)
         named += sorted(set(tags) - set(named), key=lambda t: -sum(1 for w in prefer if w in t.lower()))
         common = [p for p in ("approvals", "owner", "sales", "general", "team", "ops") if p != "approvals" or "approval" in prefer]
         shared = [v for k, v in learned.items() if k != logical]      # a name that worked for another team-chat tool
         cands = [c for c in [learned.get(logical), *shared, env_chan, *named, *common] if c and c not in bad]
-        cands = list(dict.fromkeys(cands))[:8]
+        cands = list(dict.fromkeys(cands))
+        if logical == "approval_request":
+            # an approval goes where the owner decides them: a channel whose name says approvals (named in
+            # the channel list, the owner's pages or the owner's own answers) before any other team channel
+            cands.sort(key=lambda c: 0 if "approv" in str(c).lower() else 1)
+        cands = cands[:8]
         r = None
         for n, chan in enumerate(cands):
             r = self._call(logical, self._fit(logical, {**wanted, "channel": chan,
@@ -1003,6 +1009,13 @@ class McpWorld(World):
             return r
         self._trace("world_channel_unknown", tool=self.m.get(logical), tried=cands)
         return r
+
+    def note_channel_hint(self, name: str) -> None:
+        """A team-chat channel name someone in the world told us (the owner's answer, an owner change)."""
+        h = self.__dict__.setdefault("_chan_hints", [])
+        n = str(name or "").strip()
+        if n and n not in h:
+            h.insert(0, n)
 
     def owner_channel(self) -> dict | None:
         """The owner's own internal channel among the world's channels (slack, chat), if the world has one."""

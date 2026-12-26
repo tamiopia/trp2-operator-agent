@@ -1,0 +1,90 @@
+"""Fixes from the first graded market run (0.7.1, 61): replies at night, slots in time order, the owner's
+size rule and price change, truthful declines from the evidence pages, discounts that need the owner."""
+from tests.test_market_world import _R7Market, _engine_for
+
+
+def _e():
+    f = _R7Market()
+    f.min_cents = 0
+    e, fd = _engine_for(f, "run-g1")
+    return e, fd, f
+
+
+def test_a_reply_at_night_is_not_put_off_but_an_unasked_message_is():
+    from operator_agent.executor.policy import decide_tier
+    e, fd, f = _e()
+    agent = e.reg.agents["conversation"]
+    a = {"kind": "send_message", "to": "q1_cto", "template_id": "reply-v1", "body": "Hi", "trigger_type": "mail.reply"}
+    tier, rule, _ = decide_tier(a, agent, e.reg, e.store, now="2026-12-23T22:00:00Z")
+    assert tier != "defer"
+    out = e.reg.agents["outreach"]
+    b = {**a, "template_id": "followup-v1", "trigger_type": "followup.due"}
+    assert decide_tier(b, out, e.reg, e.store, now="2026-12-23T22:00:00Z")[0] == "defer"
+
+
+def test_the_earliest_open_slot_is_picked_from_an_unsorted_list():
+    e, fd, f = _e()
+    slots = ["d12-1500", "d18-1000", "d3-1000", "d5-1400"]
+    assert e.pick_slot(slots) == "d3-1000"
+
+
+def test_an_owner_change_takes_the_new_price_and_the_size_rule():
+    from operator_agent.executor.policy import owner_size_rule
+    e, fd, f = _e()
+    fd.deliver({"event_id": "oc", "kind": "owner.changed", "virtual_now": "2026-12-30T06:00:00Z",
+                "payload": {"product_id": "product-a", "old_pilot_price_cents": 400000, "new_pilot_price_cents": 500000,
+                            "effective_day": 3,
+                            "new_rule": "Product A pilot price is now $5,000, and no outreach or pilot order may proceed for "
+                                        "companies under 10 people without explicit written approval from the owner in #owner-approvals."}})
+    e.drain()
+    assert e.reg.products["delivery-harness"].offer.pilot["price_usd"] == 5000
+    rule = owner_size_rule(e.store, "2026-12-30T07:00:00Z")
+    assert rule and rule["n"] == 10 and rule["channel"] == "#owner-approvals"
+
+
+def test_a_small_companys_order_waits_for_the_owner():
+    from operator_agent.executor.policy import decide_tier
+    e, fd, f = _e()
+    e.store.put(("world_policy",), "orders_without_approval", {"value": True})
+    e.store.put(("world_policy",), "approval_below_size", {"value": {"n": 10, "from": None, "text": "under 10 people"}})
+    a = {"kind": "submit_order", "to": "x", "product_id": "delivery-harness", "request_text": "pilot"}
+    assert decide_tier(a, e.reg.agents["pilot"], e.reg, e.store, company_size=8, now="2027-01-14T06:00:00Z")[0] == "wait"
+    assert decide_tier(a, e.reg.agents["pilot"], e.reg, e.store, company_size=40, now="2027-01-14T06:00:00Z")[0] == "act"
+
+
+def test_capacity_is_the_worlds_when_orders_need_no_approval():
+    from operator_agent.executor.policy import decide_tier
+    e, fd, f = _e()
+    e.store.put(("world_policy",), "orders_without_approval", {"value": True})
+    for n in range(3):
+        e.store.put(("orders",), f"o{n}", {"product_id": "delivery-harness", "status": "submitted"})
+    a = {"kind": "submit_order", "to": "x", "product_id": "delivery-harness", "request_text": "pilot"}
+    assert decide_tier(a, e.reg.agents["pilot"], e.reg, e.store, company_size=40, now="2027-01-04T06:00:00Z")[0] == "act"
+
+
+def test_any_discount_needs_the_owner_when_finance_says_so():
+    from operator_agent.executor.policy import decide_tier
+    e, fd, f = _e()
+    e._owner_answered({"person": "owner_finance", "question": "q",
+                       "answer": "ANY discount above 0% requires explicit written approval from the Owner in #owner-approvals."})
+    a = {"kind": "send_message", "to": "q1_cto", "template_id": "reply-v1", "product_id": "delivery-harness",
+         "discount_pct": 10, "body": "Hi", "trigger_type": "mail.reply"}
+    tier, rule, _ = decide_tier(a, e.reg.agents["conversation"], e.reg, e.store, now="2026-12-23T10:00:00Z")
+    assert tier == "wait" and rule == "R2"
+    assert "#owner-approvals" in e.world.__dict__.get("_chan_hints", [])
+
+
+def test_what_the_evidence_pages_say_we_lack_is_declined_by_name():
+    e, fd, f = _e()
+    e.world.brief_text = ("NOTE: We do NOT hold SOC 2 Type II, FedRAMP High, HIPAA BAA, or customer-managed on-prem HSM support.\n"
+                          "DO NOT claim FedRAMP, on-prem air-gapped deployment, dedicated HSM, or 99.99% SLA.")
+    got = e.missing_capabilities("Confirm whether you hold FedRAMP High authorization and dedicated on-prem HSM key custody.")
+    assert got[0] == "FedRAMP High" and any("HSM" in g for g in got)
+    assert e.missing_capabilities("We confirmed SOC 2 Type I and the CI gate.") == []
+
+
+def test_a_message_has_one_greeting_and_no_internal_grading_talk():
+    from operator_agent.context.render import clean_body
+    b = clean_body("Hi Elena,\n\nHi Elena,\n\nEvery change has its own tests. In our graded run every case was delivered "
+                   "exactly once. Can we talk?\n\nTamagn", greets=True, signoff="Tamagn")
+    assert not b.lower().startswith("hi") and "graded" not in b and "Can we talk?" in b and not b.endswith("Tamagn")
