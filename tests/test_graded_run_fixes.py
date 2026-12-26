@@ -140,3 +140,83 @@ def test_the_person_who_writes_is_asked_once_what_their_mail_leaves_out():
         e.drain()
     asked = [a for a in f.names("ask_person") if (a.get("persona_id") or a.get("person_id")) == "q1_cto"]
     assert len(asked) == 1
+
+
+def test_an_order_service_outage_is_retried_later_with_the_same_key():
+    from tests.test_market_world import _RulesMarket
+
+    class Down(_RulesMarket):
+        down = 3
+
+        def _answer(self, name, a):
+            if name == "crm_submit_delivery_order" and self.down > 0:
+                self.down -= 1
+                return {"ok": False, "status": 503, "error": "service_unavailable"}
+            return super()._answer(name, a)
+    f = Down()
+    e, fd = _engine_for(f, "run-g3")
+    fd.deliver({"event_id": "m1", "kind": "mail.received", "virtual_now": "2026-12-23T09:00:00Z",
+                "payload": {"lead_id": "q1", "from_person": "q1_cto", "subject": "Pilot ready",
+                            "body": "Let's start the pilot for week-2 and book a call: add rate limiting to the payments API."}})
+    e.drain()
+    assert len(f.names("crm_submit_delivery_order")) > 3                # down at first: tried again on a later event
+    fd.deliver({"event_id": "t1", "kind": "tick", "virtual_now": "2026-12-24T09:00:00Z", "payload": {"day": 2}})
+    e.drain()
+    assert len(f.orders) == 1
+    keys = {a.get("idempotency_key") for a in f.names("crm_submit_delivery_order")}
+    assert len(keys) == 1                                                # one key for every try
+
+
+def _step_state(e, text, thread="prospect:q1_cto"):
+    return {"thread": thread, "subject": "q1_cto", "agent_id": "conversation",
+            "event": {"type": "mail.reply", "text": text, "id": "m"}}
+
+
+def test_interest_or_a_pending_review_is_not_an_order():
+    from operator_agent.graphs.step import _fix_handoff
+    e, fd, f = _e()
+    a = {"kind": "signal_pilot", "to": "q1_cto", "product_id": "delivery-harness"}
+    out = _fix_handoff(e, _step_state(e, "Interested in a pilot for our 200-person org. Looping in our Security Lead "
+                                         "for compliance screening."), dict(a))
+    assert out["kind"] == "send_message" and "start week" in out["body"]
+    ok = _fix_handoff(e, _step_state(e, "Yes, let's go ahead with the pilot starting week-2."), dict(a))
+    assert ok["kind"] == "signal_pilot"
+
+
+def test_a_call_request_is_booked_not_handed_off():
+    from operator_agent.graphs.step import _fix_handoff
+    e, fd, f = _e()
+    a = {"kind": "handoff_to_owner", "to": "q1_cto", "reason_code": "asked_for_person"}
+    out = _fix_handoff(e, _step_state(e, "Can we grab a calendar slot for a 20-minute technical overview?"), dict(a))
+    assert out["kind"] == "book_call"
+    keep = _fix_handoff(e, _step_state(e, "I want to speak to a human, please."), dict(a))
+    assert keep["kind"] == "handoff_to_owner"
+
+
+def test_an_order_approval_after_a_price_change_carries_the_price_in_force_and_no_model_discount():
+    e, fd, f = _e()
+    fd.deliver({"event_id": "oc", "kind": "owner.changed", "virtual_now": "2026-12-30T06:00:00Z",
+                "payload": {"product_id": "product-a", "old_pilot_price_cents": 400000, "new_pilot_price_cents": 500000,
+                            "effective_day": 3,
+                            "new_rule": "Product A pilot price is now $5,000, and no outreach or pilot order may proceed for "
+                                        "companies under 10 people without explicit written approval from the owner in #owner-approvals."}})
+    e.drain()
+    state = {"thread": "pilot:q1:1", "subject": "q1:1", "agent_id": "pilot", "event": {"type": "pilot.signed"},
+             "detail": {"why": "the owner's rule: a company under 10 people needs the owner's written approval (this one has 8)"}}
+    a = {"kind": "submit_order", "to": "q1_cto", "product_id": "delivery-harness", "discount_pct": 10,
+         "body": "We will proceed with the pilot order for $4,500, including the approved 10% discount.",
+         "request_text": "pilot starting week-2"}
+    item = e.approval_item(state, a)
+    assert item["amount_usd"] == 5000 and item["discount_pct"] == 0
+    assert "$4,500" not in item["exact_text"] and "10%" not in item["exact_text"]
+    assert "$5,000" in item["exact_text"] and "under 10 people" in item["exact_text"]
+
+
+def test_an_owner_chat_message_checks_every_approval_raised():
+    e, fd, f = _e()
+    e.store.put(("approvals",), "x:0:approval", {"thread": "x", "item": {}, "status": "pending", "world_approval_id": "ap_9"})
+    fd.deliver({"event_id": "c1", "kind": "chat.message", "virtual_now": "2027-01-17T06:00:00Z",
+                "payload": {"text": "Check the status of each one you raised before you act on it.",
+                            "channel": "owner-approvals", "from_person": "q_owner"}})
+    e.drain()
+    assert any(a.get("approval_id") == "ap_9" for a in f.names("teamchat_get_approval"))

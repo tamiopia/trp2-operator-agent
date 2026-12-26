@@ -26,7 +26,8 @@ CONTRACT_VERSION = "1"
 KIND_ALIASES = {"tick": "heartbeat", "mail.received": "mail.reply", "delivery.updated": "pilot.status_changed",
                 "call.updated": "call.updated", "approval.decided": "approval.decided", "owner.changed": "owner.changed",
                 "heartbeat": "heartbeat", "mail.reply": "mail.reply", "pilot.status_changed": "pilot.status_changed",
-                "memory.compact": "memory.compact", "pilot.signed": "pilot.signed", "pilot.submitted": "pilot.submitted"}
+                "memory.compact": "memory.compact", "pilot.signed": "pilot.signed", "pilot.submitted": "pilot.submitted",
+                "chat.message": "chat.message", "chat.posted": "chat.message", "teamchat.message": "chat.message"}
 STOP_KIND = re.compile(r"\b(stop|stopped|kill|halt|shutdown|shut down)\b", re.I)
 DELIVER_STATUSES = ("handled", "deferred", "ignored", "accepted")
 SECRET_KEYS = ("token", "operator_token", "secret", "password", "api_key", "authorization")
@@ -377,9 +378,11 @@ class FrontDoor:
                 # the brief phase: the owner's answer about unwritten rules is in before the run moves on,
                 # within start_session's deadline (60 s); the rest of research goes on after the answer
                 try:
-                    wait_s = float(os.environ.get("OPERATOR_START_WAIT_S", "48"))
+                    wait_s = float(os.environ.get("OPERATOR_START_WAIT_S", "54"))
                 except ValueError:
-                    wait_s = 48.0
+                    wait_s = 54.0
+                if deadline_ms:   # the relay's own deadline for this answer, less a margin for the reply
+                    wait_s = min(wait_s, max(5.0, (deadline_ms / 1000.0 - time.time()) - 4.0))
                 sid = (self._extra or {}).get("session_id")
                 if sid and wait_s > 0:
                     asked = self.engine.owner_asked.wait(wait_s)

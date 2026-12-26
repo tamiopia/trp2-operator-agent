@@ -91,7 +91,7 @@ class FakeMarket:
         if k and (name, k) in self.keys:
             return self.keys[(name, k)]
         out = self._answer(name, args)
-        if k:
+        if k and not (isinstance(out, dict) and out.get("status") == 503):   # an outage is not a remembered answer
             self.keys[(name, k)] = out
         return out
 

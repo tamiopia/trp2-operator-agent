@@ -38,6 +38,11 @@ class Outbox:
             self.db.execute("UPDATE outbox SET status='done', result=?, updated=? WHERE key=?",
                             (json.dumps(result, default=str), time.time(), key))
 
+    def retry(self, key: str, result: dict) -> None:
+        with self.lock:
+            self.db.execute("UPDATE outbox SET status='retry', result=?, updated=? WHERE key=?",
+                            (json.dumps(result, default=str), time.time(), key))
+
     def count(self, kind: str | None = None, status: str = "done") -> int:
         with self.lock:
             return self._count(kind, status)
@@ -53,18 +58,32 @@ class Outbox:
             return [dict(zip(["key", "kind", "status", "payload", "result", "vtime"], r)) for r in cur.fetchall()]
 
 
+def is_outage(result) -> bool:
+    """A service that is down or slow (503, 502, 504, timeout) did not refuse the action: it never saw it."""
+    if not isinstance(result, dict):
+        return False
+    st = result.get("status") or result.get("status_code") or result.get("code")
+    if str(st) in ("502", "503", "504", "429"):
+        return True
+    err = str(result.get("error") or result.get("message") or "").lower()
+    return bool(err) and any(w in err for w in ("unavailable", "timed out", "timeout", "try again", "temporarily", "cannot reach"))
+
+
 def run_once(outbox: Outbox, key: str, kind: str, payload: dict, do, already_happened, vtime: str = ""):
     """do(key) performs the action, passing the key to the service.
     already_happened(key) asks the service whether a 'pending' attempt went through (None if not)."""
     prior = outbox.get(key)
     if prior and prior["status"] == "done":
         return prior["result"]                      # a repeat is harmless
-    if prior and prior["status"] == "pending":
+    if prior and prior["status"] in ("pending", "retry"):
         found = already_happened(key)               # crashed mid-action: look it up, don't resend
         if found is not None:
             outbox.done(key, found)
             return found
     outbox.reserve(key, kind, payload, vtime)
     result = do(key)
+    if is_outage(result):
+        outbox.retry(key, result)                   # not done: the same key is sent again later
+        return result
     outbox.done(key, result)
     return result

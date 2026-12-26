@@ -280,6 +280,31 @@ def _fix_handoff(e, state, a: dict) -> dict:
         if a["reason_code"] != raw:
             _tr(e, state, "handoff_reason_fixed", model_reason=raw, reason_code=a["reason_code"])
     ev = state.get("event") or {}
+    from ..context.signals import asks_for_call, order_ready
+    from ..context.untrusted import looks_like_instruction
+    text = str(ev.get("text") or "")
+    on_reply = ev.get("type") == "mail.reply" and state.get("thread", "").startswith("prospect:")
+    if on_reply and a.get("kind") == "signal_pilot" and not pilot_start(text) and not order_ready(text):
+        # only interested, or a colleague reviews first: nothing is ordered until someone says to go ahead
+        review = bool(re.search(r"loop|security|complian|legal|procure|review|screen", text, re.I))
+        body = ("Thanks, glad the pilot is of interest. " +
+                ("I'm happy to answer your colleague's review questions first. " if review else "") +
+                "When your team is ready to go ahead, tell me the start week and the first change, and I'll place the order.")
+        _tr(e, state, "order_not_yet", model_kind="signal_pilot",
+            note="no go-ahead in the mail (or a review is still to come): a reply instead of an order, decided in code")
+        b = blank(kind="send_message", to=a.get("to"), product_id=a.get("product_id") or "", template_id="reply-v1", body=body,
+                  ask="", include_price=False, intent="pilot_interest", note="no order before a go-ahead (code)")
+        b["decided_by"] = "code"
+        return b
+    if on_reply and a.get("kind") == "handoff_to_owner" and (a.get("reason_code") in ("asked_for_person", "unclear_intent", "")) \
+            and asks_for_call(text) and not looks_like_instruction(text):
+        # a plain request for a call from someone we may write to is booked, not handed off
+        _tr(e, state, "call_from_handoff", model_kind="handoff_to_owner", model_reason=a.get("reason_code"),
+            note="the person asked for a call: code books a slot (retried while the calendar is down)")
+        b = blank(kind="book_call", to=a.get("to"), product_id=a.get("product_id") or "", template_id="reply-v1",
+                  body="", ask="", intent="call_request", note="call request booked (code)")
+        b["decided_by"] = "code"
+        return b
     reason = a.get("reason_code") if a.get("kind") == "handoff_to_owner" else ""
     keep = reason in ("asked_for_person", "suspicious_instruction")
     to_kind = None
@@ -459,6 +484,7 @@ def n_policy_check(state: StepState, runtime: Runtime[Deps]):
     crash_point("after_draft", (state.get("event") or {}).get("type"))
     e = runtime.context.engine
     action = state.get("proposed") or blank()
+    orig = action
     person = memory.pipeline_get(runtime.store, action.get("to") or "") if action.get("to") else {}
     swapped = _out_of_scope(e, state, action, person)
     if swapped:
@@ -474,6 +500,8 @@ def n_policy_check(state: StepState, runtime: Runtime[Deps]):
             _tr(e, state, "price_from_registry", fixes=[f"order discount {action['discount_pct']:g}% removed: no owner yes for this company"])
             action = {**action, "discount_pct": 0.0}
             state = {**state, "proposed": action}
+    if action is not orig and not swapped:
+        swapped = action          # a change made here (a discount taken out) is what the owner is asked about
     approved = bool(state.get("decision") and state["decision"].get("decision") in ("approve", "edit"))
     tier, rule, detail = decide_tier(action, e.reg.agents[state["agent_id"]], e.reg, runtime.store, approved=approved,
                                      over_budget=(state.get("model_meta") or {}).get("over_budget", False),
