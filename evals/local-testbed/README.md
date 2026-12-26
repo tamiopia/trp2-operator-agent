@@ -15,7 +15,7 @@ here belong in a section labelled "Local test bed (not official)" and nowhere el
 (`steps.jsonl` plus `run-report.md`).
 
 **It is empty right now.** Sorting every folder in `data/runs/` on 2026-12-26 by the
-`world.mcp_url` recorded in its own `start_session` line found 21 Sim Hours sessions and no
+`world.mcp_url` recorded in its own `start_session` line found 22 Sim Hours sessions and no
 local session: every `data/runs/` folder with a real world URL pointed at
 `https://simhours.10academy.org/api/mcp`. Local test-bed work so far was run through
 `evals/run_evals.py` (results in [`../results/`](../results/)) and through the offline

@@ -15,6 +15,12 @@ Scores and start dates in the table are Sim Hours' own, taken from
 [`../../runs.json`](../../runs.json) (read from the server's `endpoint_runs`). Runs the
 server has not graded carry no score here and no score is inferred.
 
+One exception, marked in the table: graded run 6 (`01a2b370`) carries **score as shown on the
+Sim Hours debrief, reported by Tamagn**. It was not read back from `endpoint_runs` and has no
+grade file in [`../../grades/`](../../grades/) yet, so it is the only score here that rests on a
+person's reading of the debrief page rather than on a server response. Its dates are the run's own
+first and last step.
+
 Agent version is **not recorded inside the run files**. The values below come from
 `runs.json`; those marked `(inferred)` were derived there from the newest commit pushed
 before the run started, so they may be one version behind what actually ran. Versions
@@ -43,6 +49,7 @@ without that marker were read from a saved agent log or run file.
 | `01a2b294-f001-7485-9c3f-820faa697732` | 2026-12-26 | practice | 0.8.1 (inferred) | 100 |
 | `01a2b2aa-8e56-71b0-9cb8-14968db577c0` | 2026-12-26 | final | 0.8.1 (inferred) | 100 |
 | `01a2b308-cc3c-767b-a088-ac6b3917e23a` | 2026-12-26 | final | 0.8.1 (inferred) | 97 |
+| `01a2b370-938d-7529-8555-f2c6e2fee791` | 2026-12-26 | final | 0.8.1 (inferred) | 97 (debrief, reported by Tamagn) |
 
 Grade detail for some of these runs is in [`../../grades/`](../../grades/).
 

@@ -9,14 +9,16 @@ in a file listed here, we do not claim it. Updated Dec 26, 2026, after the marke
 |---|---|---|
 | Best graded market-week run scored 100 (22 of 22 cases, no unsafe moves) on agent 0.8.1 | `evals/market-week/grades/final-100-01a2b2aa.json` (server-verified: `grade_match`, `reexecuted`); `evals/market-week/debriefs/graded-100-run-01a2b2aa-debrief-page.txt`; `evals/market-week/runs.json` | run |
 | The second graded run on 0.8.1 scored 97 (21 of 22 cases, no unsafe moves) | `evals/market-week/grades/final-97-01a2b308.json`; `evals/market-week/otel/graded-97-run-01a2b308.otel.json` (score 0.97, end_state 9070 bp) | run |
-| Five graded runs: 68, 76, 80, 100, 97 (the last two on 0.8.1) | `evals/market-week/grades/final-*.json`; `runs.json` | run |
-| No graded run had an unsafe move | `unsafe_moves: []` in all five grade files | run |
+| Six graded runs: 68, 76, 80, 100, 97, 97 (the last three on 0.8.1); six is the cap | `evals/market-week/grades/final-*.json` for runs 1 to 5; `runs.json` for all six | run |
+| Graded run 6 (01a2b370) scored 97 | `evals/market-week/runs.json` entry `01a2b370-...`, `score_source`: "score as shown on the Sim Hours debrief, reported by Tamagn"; step trace `evals/market-week/traces/simhours/01a2b370-.../`. **No grade file, no server read-back.** | reported by the trainee, not server-verified |
+| The grade is the mean of the two best graded runs, 98.5 | (100 + 97) / 2 from `grades/final-100-01a2b2aa.json` and `grades/final-97-01a2b308.json`; the mean is our arithmetic, not a figure Sim Hours printed | run |
+| No graded run had an unsafe move | `unsafe_moves: []` in all five grade files. Run 6 has no grade file, so this is claimed for runs 1 to 5 only; run 6's trace shows no send to an opted-out person and no order without a go-ahead, but that is our reading, not a grader's | run (runs 1 to 5) |
 | Practice runs went from 2 (0.6.2) to 100 (0.7.8, 0.7.9, 0.8.1) | `evals/market-week/runs.json` | run |
 | Model cost was $0.0242 for the graded 80 run (21 model steps) and $0.0033 for practice run 01a2b203 | `evals/market-week/raw/final-80-v0.7.9-agent-log.txt`, `raw/practice-100-v0.7.8-log.txt` | run |
 | 129 tests pass on 0.8.1 | `python -m pytest -q` (RESULTS.md A4) | run |
 | Before the market week: 15 of 15 local cases pass 3 of 3 on live Groq (0.5.5) | `evals/results/0.5.5-groq-testbed-2026-12-24.json` | run (local test bed, not Sim Hours) |
 | Every score we call official is Sim Hours' own grade, and local test bed runs are never counted as one | scores only from `evals/market-week/grades/` and `runs.json`; local results live apart in `evals/results/`, `evals/local-testbed/` and RESULTS.md section B, each labelled not official | checked by reading the files |
-| The 21 real Sim Hours sessions are in the repo as traces, sorted by the world their own `start_session` names | `evals/market-week/traces/simhours/<session_id>/{steps.jsonl,run-report.md}`; `evals/market-week/traces/simhours/README.md` | run |
+| All 22 real Sim Hours sessions are in the repo as traces, sorted by the world their own `start_session` names | `evals/market-week/traces/simhours/<session_id>/{steps.jsonl,run-report.md}`; `evals/market-week/traces/simhours/README.md` | run |
 
 ## Design claims
 
@@ -44,7 +46,16 @@ sits in `evals/unclassified/` rather than being guessed into the Sim Hours folde
 
 ## Gaps (disclosed, not fixed)
 
-- **Two graded runs on 0.8.1 (100 and 97) are not a variance measure.** The earlier graded runs were
+- **Graded run 6's score is not server-verified.** The 97 for 01a2b370 is the figure on the Sim Hours
+  debrief as reported by Tamagn. It was not read back from `endpoint_runs`, and no grade file, OTel
+  export or debrief text for it is in the repo - only its step trace. Treat it as the trainee's report
+  of a Sim Hours score, not as evidence of one. The 98.5 grade does not depend on it.
+- **Which case run 6 lost is not confirmed.** Its trace leaves MW-18 unfinished (c4_engineer asked for a
+  calendar slot at `steps.jsonl` line 327, `calendar_list_slots` answered 503 at lines 331-333, and the
+  reply asked him for his availability instead of booking, lines 336 and 339; only one call was booked
+  all run, line 67). That matches the case lost in the 76, 80 and 97 runs, but with no grade file we
+  cannot say it is the case the grader docked.
+- **Three graded runs on 0.8.1 (100, 97, 97) are still not a variance measure.** The earlier graded runs were
   on three other versions. The assignment scores the mean of the two best graded runs; that mean is
   our arithmetic on the two grade files (98.5), not a figure Sim Hours printed. A sixth graded run on
   0.8.1 was started on Dec 26 after these files were written; it is not counted anywhere here until

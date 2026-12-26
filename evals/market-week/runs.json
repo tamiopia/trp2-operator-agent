@@ -1,7 +1,20 @@
 {
- "source": "Sim Hours endpoint_runs for the 'market' relay endpoint (read-only MCP call, Dec 26 2026 ~16:00 UTC). Scores and times are the server's. Updated Dec 26 ~17:45 UTC: run 01a2b308 closed at 97; run 01a2b2aa is marked final.",
+ "source": "Sim Hours endpoint_runs for the 'market' relay endpoint (read-only MCP call, Dec 26 2026 ~16:00 UTC). Scores and times are the server's. Updated Dec 26 ~17:45 UTC: run 01a2b308 closed at 97; run 01a2b2aa is marked final. Updated Dec 26 ~18:45 UTC: graded run 6 (01a2b370) added at 97, from the debrief page as reported by Tamagn, not from endpoint_runs - see that entry's score_source.",
  "version_note": "agent_version is 'agent log' or 'run file' where a saved run file names it; 'inferred' means the newest main commit pushed before the run started (git log). The trainee ran from a local clone, so an inferred version can be one behind.",
  "runs": [
+  {
+   "scenario": "market-week-final",
+   "run_id": "01a2b370-938d-7529-8555-f2c6e2fee791",
+   "started_at": "2026-12-26T17:40:34Z",
+   "closed_at": "2026-12-26T18:40:24Z",
+   "status": "closed",
+   "composite": 97,
+   "tier": "high",
+   "agent_version": "0.8.1",
+   "version_source": "inferred",
+   "score_source": "score as shown on the Sim Hours debrief, reported by Tamagn",
+   "note": "Graded run 6. Unlike the other entries, this score was not read back from the server's endpoint_runs: it is the figure on the Sim Hours debrief page as reported by Tamagn. No grade file for this run is in the repo yet. Times are the run's own first and last step (traces/simhours/01a2b370-.../steps.jsonl), not the server's."
+  },
   {
    "scenario": "market-week-final",
    "run_id": "01a2b308-cc3c-767b-a088-ac6b3917e23a",
@@ -235,5 +248,5 @@
    "version_source": "inferred"
   }
  ],
- "final_scoring": "market-week-final: 'Mean of your 2 best runs (pass*2, up to 6 runs)' per endpoint_runs on Dec 26 ~17:45 UTC (earlier the same day it read 'Best run counts (pass@k)')."
+ "final_scoring": "market-week-final: 'Mean of your 2 best runs (pass*2, up to 6 runs)' per endpoint_runs on Dec 26 ~17:45 UTC (earlier the same day it read 'Best run counts (pass@k)'). With six graded runs the mean of the two best is (100 + 97) / 2 = 98.5; that arithmetic is ours, not a figure Sim Hours printed."
 }
