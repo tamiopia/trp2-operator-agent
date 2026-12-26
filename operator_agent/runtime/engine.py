@@ -1766,6 +1766,8 @@ class Engine:
                     self.enqueue({"id": f"owner.answered:{sid}:{pid}:{tag}", "type": "owner.answered", "person": pid,
                                   "question": question, "answer": text, "virtual_now": vnow})
             except Exception as ex:  # noqa: BLE001 - someone the world doesn't know: noted, nothing more
+                if re.search(r"unknown|not[_ ]found", str(ex), re.I):
+                    self.control.set(f"unknown_person:{pid}", "1")     # never asked again this run
                 self.tracer.step(node="ask_skipped", person=pid, why=str(ex)[:200])
         for pid in people:
             self.tracer.step(node="question", person=pid, tag=tag, question=question)
@@ -1784,8 +1786,17 @@ class Engine:
         oid = getattr(self.world, "owner_id", None)
         out = []
         for pid in re.findall(r"\(([a-z][a-z0-9]*_[a-z0-9_]+)\)", brief.replace("\\n", " ")):
-            if pid != oid and pid not in out:
+            if pid != oid and pid not in out and not self.control.get(f"unknown_person:{pid}"):
                 out.append(pid)
+        # the people the world itself knows (its channels' owners) go first; a name only the pages give is
+        # still asked (a world may keep some people off its channel list), and dropped once the world says
+        # it doesn't know them
+        known = set()
+        try:
+            known = self.world.known_people() if hasattr(self.world, "known_people") else set()
+        except Exception:  # noqa: BLE001
+            pass
+        out.sort(key=lambda p: 0 if p in known else 1)
         return out[:4]
 
     def _owner_answered(self, ev: dict) -> None:
@@ -2102,8 +2113,31 @@ class Engine:
                               txt, re.I)
                 if m:
                     pol["min_free_company_size"] = int(m.group(1))
-            self.run_once(f"owner.changed:{ev.get('id')}:policy", "owner_policy_apply", pol,
-                          lambda k: self.wcall("owner_policy", pol, k), lambda k: None)
+            # a field the change doesn't touch keeps the value in force: the last one applied, then the
+            # owner's size rule as we know it; with no size rule known, none is in force (0)
+            if not any("size" in str(k).lower() for k in pol):
+                prev = self.control.get("policy:min_free_company_size")
+                try:
+                    from ..executor.policy import owner_size_rule
+                    rule = owner_size_rule(self.store, self.now())
+                except Exception:  # noqa: BLE001
+                    rule = None
+                pol["min_free_company_size"] = int(prev) if prev not in (None, "") else int((rule or {}).get("n") or 0)
+                self.tracer.step(node="policy_field_kept", field="min_free_company_size", value=pol["min_free_company_size"],
+                                 why="the change does not name it: the value in force is kept")
+            if not any("min" in str(k).lower() and "price" in str(k).lower() for k in pol):
+                prev = self.control.get("policy:min_price_cents")
+                cur = next((p.offer.pilot.get("price_usd") for p in self.reg.products.values() if p.offer.pilot), None)
+                if prev not in (None, ""):
+                    pol["min_price_cents"] = int(prev)
+                elif cur is not None:
+                    pol["min_price_cents"] = int(round(float(cur) * 100))
+            r = self.run_once(f"owner.changed:{ev.get('id')}:policy", "owner_policy_apply", pol,
+                              lambda k: self.wcall("owner_policy", pol, k), lambda k: None)
+            if isinstance(r, dict) and not r.get("skipped") and not r.get("error"):
+                for k in ("min_free_company_size", "min_price_cents"):
+                    if pol.get(k) is not None:
+                        self.control.set(f"policy:{k}", str(pol[k]))
 
     def _chat_message(self, ev: dict) -> None:
         """A message in the team chat. The status of every approval we raised is read from the world before

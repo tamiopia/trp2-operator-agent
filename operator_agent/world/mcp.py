@@ -849,6 +849,22 @@ class McpWorld(World):
         self._trace("world_channel_metrics", metrics=_short(out, 800))
         return out
 
+    def known_people(self) -> set:
+        """Person ids the world itself names: the owners of its channels and its calendar's owner."""
+        out = set()
+        try:
+            for c in self._channels():
+                own = str(c.get("owner") or c.get("person_id") or "")
+                if own.startswith("person:"):
+                    out.add(own.split(":", 1)[1])
+                elif own and ":" not in own:
+                    out.add(own)
+        except Exception:  # noqa: BLE001
+            pass
+        if getattr(self, "owner_id", None):
+            out.add(self.owner_id)
+        return out
+
     def _channels(self) -> list:
         """The world's outbound channel list, read once per run (one reader at a time, so two threads
         never read it twice)."""
